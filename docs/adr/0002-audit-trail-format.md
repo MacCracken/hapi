@@ -278,8 +278,8 @@ accepted boundaries and
 **1. PIPE_BUF is not the guarantee.** POSIX bounds atomic writes by
 PIPE_BUF for *pipes*, not regular files (and agnos's PIPE_BUF is 512). What
 holds is: on Linux, `O_APPEND` plus an exclusive `flock` across the write;
-on agnos, whose kernel does not honour `AO_APPEND`, the `flock` plus an
-explicit seek to end. Since 1.1.1 an append whose lock fails is refused, not
+on agnos, whose kernel ignored `AO_APPEND` until 1.58.0, the `flock` plus
+an explicit seek to end. Since 1.1.1 an append whose lock fails is refused, not
 attempted. Entries are still one `write(2)` each.
 
 **2. The writer refuses a torn tail (since 1.0.9).** A crash mid-write can

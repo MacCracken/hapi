@@ -6,6 +6,98 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 _Nothing yet._
 
+## [1.7.2] - 2026-12-24
+
+> **hapi on agnos, level with Linux.** `adopt` and `fmt` could not work on a real agnos
+> kernel, and several other agnos arms rested on calls the kernel did not have when they
+> were written. agnos 1.57.17 and 1.57.18 added them, so this release uses them. It also
+> moves the toolchain to cyrius 6.7.24 and cmdit to 1.5.3. On every target, a change the
+> system made but reported as failed is no longer undone. No verb or flag was added. On
+> Linux, 12,000 runs of random arguments gave the same output, exit codes, trail and files
+> on both binaries; the two answers of `hapi fmt` that did change are listed below.
+
+### Upgrading
+
+- **On agnos, `link --force` over a file or a link now needs kernel 1.57.17.** An older
+  kernel cannot rename over an existing name, so `--force` fails there and what was in
+  place stays. Through 1.7.1 it removed that first, then made the link.
+
+### Fixed on agnos
+
+- **`adopt`, `fmt` and the rollback of an adopt work, from agnos 1.57.17 on (F-059).** The
+  manifest lock opened its directory without `O_DIRECTORY`, which agnos refuses, so both
+  verbs stopped there and changed nothing. The other two causes were the kernel's:
+  1.57.17 lets a directory take a lock and lets a rename replace a file. On an agnos
+  1.58.2 kernel in QEMU, 1.7.1's sources passed 93 of the target suite's 100 assertions
+  and 1.7.2 passes 184 of 184.
+- **adopt's move never replaces the package-side name (F-117).** The agnos arm looked for
+  the name and then renamed. Since 1.57.17 that rename replaces a file created in between,
+  and its contents were lost. It is now a hard link, which the kernel refuses over an
+  existing name, then an unlink, as on Linux (F-071). With a second process creating the
+  same names, the old arm replaced 43 of the 130 names that process had made, and the new
+  one none of 1,183.
+- **`link --force` replaces a file in one step (F-068).** The agnos arm removed the file
+  first, so a link that could not be made cost the file.
+- **A rewritten manifest keeps its permission bits, and one with a second hard link is
+  refused (F-105).** A `--backup-to` snapshot keeps its source's bits (F-084). Both were
+  Linux and macOS only.
+- **A relative path resolves from the kernel's working directory (F-027).** hapi went by
+  `$PWD`, which a program can leave out of date. `$PWD` is still used on a kernel before
+  1.57.18, which has no working directory.
+- **The trail's readers wait for a writer (F-102).** They took no lock on agnos, in the
+  belief that it had no shared one.
+- **An fsync covers the one file**, from agnos 1.57.18 and cyrius 6.7.22 on. It was a sync
+  of every mounted filesystem, whose failure could be some other file's (item 122 of the
+  2026-10-29 audit). A new trail's directory is now synced as well (F-103).
+
+### Fixed on every target
+
+- **A change that was made but reported as failed is not undone (F-118).** Since 1.57.20
+  agnos can answer -1 to an unlink, rmdir or rename that has already changed the name: on a
+  damaged filesystem, when the old file's blocks cannot be freed or its inode cannot be
+  written. rename(2) warns of the same over NFS. hapi took the answer at its word:
+  - `adopt`, moving the file, removed its new name when the old one was gone already. That
+    was its last copy, and the `--backup-to` snapshot went too. hapi now takes the new name
+    back only while the file still has its old one.
+  - `adopt` moved the file back but left its new row in the manifest, so the package could
+    not be linked again until the row was edited out. `fmt`, and the rollback of an adopt,
+    reported a rewrite that was in place as failed. The manifest is now read back, and what
+    it holds decides.
+  - `unlink`, `sync --prune` and `rollback` called a removal that was made an IO error, and
+    did not record it.
+  - A snapshot is deleted only while the file it copies is seen in its place. Otherwise it
+    is kept, and its path is printed.
+- **`hapi fmt` answers for a package path that is not a directory.** A FIFO there made it
+  wait for a writer that might never come. It now says that it could not read the manifest,
+  as it does for a regular file. So it does for a file it has no permission to open, where
+  it used to say that it could not lock the package directory. The exit code is 1, as
+  before.
+
+### Changed
+
+- **Toolchain: cyrius 6.7.18 → 6.7.24.** `lib/` is the full 6.7.24 snapshot. The release
+  binary went from 656,312 bytes to 216,992, mostly because the Unicode tables hapi never
+  reads are no longer in it. A warm `sync` of one package went from 1.94 ms to 1.46 ms, a cold one
+  from 2.06 ms to 1.74 ms, and `list` over 350 links from 7.3 ms to 3.9 ms (best of 1,200
+  interleaved runs each; [benchmarks](docs/benchmarks.md)).
+- **cmdit 1.5.0 → 1.5.3.** Its fixes concern required global flags, completion scripts and
+  programs that reset their heap. hapi uses none of them.
+
+### Tests and CI
+
+- `tests/agnos.tcyr` grew from 100 assertions to 184: an adopt and its rollback, `link
+  --force`, the mode and hard-link rules, a directory's open, a relative package argument,
+  and the verbs with every unlink, rmdir and rename answering a failure. `tests/hapi.tcyr`
+  grew from 2,052 to 2,065. Each fix above but the fsync has a revert that fails, on the
+  target or in a two-process probe.
+- F-118 was also run on an agnos 1.58.2 kernel, in QEMU, on a disk with the blocks of seven
+  of its files, links and directories marked free. The build before the repair failed
+  `adopt`, the `link` after it, `fmt`, the rollback and `unlink`. All of them succeed now,
+  and leave the right files.
+- The agnos smoke runs the shipped binary's `list`, `fmt` and `status` under mirshi 1.13.1
+  (was 1.11.3), which gives a program the environment the kernel does. It used to assert
+  that they could not run.
+
 ## [1.7.1] - 2026-10-29
 
 > **The P(-1) sweep after 1.7.0.** A deep audit (14 units, 8 probes, every finding
@@ -1131,7 +1223,7 @@ red.
 - **F-059 is accepted, not fixed: `adopt` cannot succeed on a real agnos kernel.** The
   kernel's ext2 rename refuses an existing destination, and its flock refuses a
   directory fd. It fails closed. See
-  [`docs/development/issues/2026-10-28-adopt-on-agnos-kernel.md`](docs/development/issues/2026-10-28-adopt-on-agnos-kernel.md).
+  [`docs/development/issues/archived/2026-10-28-adopt-on-agnos-kernel.md`](docs/development/issues/archived/2026-10-28-adopt-on-agnos-kernel.md).
 - **mirshi differs from the agnos kernel on four calls** (the audit's *Harness gap*),
   so CI's agnos run cannot see F-059 or the long-link half of F-039.
 - Benchmarks: +6 % cold / +7 % warm against 1.1.0, from the extra per-row resolution.

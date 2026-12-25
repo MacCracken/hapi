@@ -83,7 +83,7 @@ the operational log (`list` / `rollback`) is not.
 ## Proposed fix
 
 None committed — surfacing for the 1.0.x-final audit arc to weigh
-(see [`docs/audit/README.md`](../../audit/README.md)). Candidate
+(see [`docs/audit/README.md`](../../../audit/README.md)). Candidate
 directions, roughly ordered by invasiveness:
 
 - **Document the boundary (no code).** Declare the trail an
@@ -98,7 +98,7 @@ directions, roughly ordered by invasiveness:
   would let the recovery `sync` rebuild the trail to match the
   live set. Additive flag; no contract change. Interacts with the
   no-arg-sync work — see
-  [`2026-05-24-no-arg-sync-bootstrap-recovery.md`](archived/2026-05-24-no-arg-sync-bootstrap-recovery.md).
+  [`2026-05-24-no-arg-sync-bootstrap-recovery.md`](2026-05-24-no-arg-sync-bootstrap-recovery.md).
 - **Reconstruct from status (additive verb/flag).** A one-shot
   that walks the manifests, and for every `OK` row synthesizes the
   trail entry it *would* have written. Heavier; only worth it if
@@ -121,11 +121,11 @@ seeded with the 2 operations the recovery actually performed.
 
 ## Cross-references
 
-- [`2026-05-24-no-arg-sync-bootstrap-recovery.md`](archived/2026-05-24-no-arg-sync-bootstrap-recovery.md)
+- [`2026-05-24-no-arg-sync-bootstrap-recovery.md`](2026-05-24-no-arg-sync-bootstrap-recovery.md)
   — same recovery event; the no-arg-sync ergonomics half.
-- [ADR 0002](../../adr/0002-audit-trail-format.md) — trail format
+- [ADR 0002](../../../adr/0002-audit-trail-format.md) — trail format
   + local-trust model (F-004 lineage).
-- [`docs/audit/README.md`](../../audit/README.md) — 1.0.x-final
+- [`docs/audit/README.md`](../../../audit/README.md) — 1.0.x-final
   audit arc; this issue is a scoped item for Step 5 (recovery /
   state-loss boundary).
-- [`../state.md`](../state.md) — audit-trail location + reader set.
+- [`../state.md`](../../state.md) — audit-trail location + reader set.

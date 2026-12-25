@@ -9,7 +9,7 @@
 # not the guarantee here — it bounds atomic writes to PIPES, not regular
 # files (and is 512 on agnos). What holds is O_APPEND plus the flock on
 # Linux, and the flock plus an explicit SEEK_END on agnos, whose kernel
-# does not honour AO_APPEND. A crash mid-write can still leave a torn
+# has honoured AO_APPEND only since 1.58.0. A crash mid-write can still leave a torn
 # final line: the reader drops it, and the next append refuses to write
 # onto it (see _audit_append_durable).
 #
@@ -424,9 +424,10 @@ fn _audit_append_durable(path, buf, n): i64 {
     #endif
     var fd = hapi_open_regular(path, flags, 0x1A4);    # F-091
     if (fd < 0) { return fd; }
-    # The lock is what makes the append atomic on agnos (no AO_APPEND
-    # there), so an append without it is refused, not attempted. agnos's
-    # flock#59 can fail: a non-ext2 fd, or a full 16-slot lock table.
+    # The lock is what makes the append atomic on agnos (O_APPEND is not
+    # passed there: kernels before 1.58.0 ignore it), so an append without
+    # it is refused, not attempted. agnos's flock#59 can fail: a non-ext2
+    # fd, or a full 16-slot lock table.
     if (file_lock(fd) < 0) {
         file_close(fd);
         return 0 - 5;
@@ -434,7 +435,7 @@ fn _audit_append_durable(path, buf, n): i64 {
 
     var end = xlseek(fd, 0, 2);                 # SEEK_END
     # A failed seek would write at offset 0, over the trail's head, on
-    # agnos, which has no O_APPEND (F-103).
+    # agnos, which is not given O_APPEND (F-103).
     if (end < 0) {
         file_unlock(fd);
         file_close(fd);
@@ -481,9 +482,7 @@ fn _audit_append_durable(path, buf, n): i64 {
     if (frc < 0) { return frc; }
     # The trail's first write made the file: its name is durable only
     # once its directory is (F-103).
-    #ifndef CYRIUS_TARGET_AGNOS
     if (end == 0) { _audit_fsync_parent(path); }
-    #endif
     # A close error after a complete, fsynced write does not undo it: the
     # entry is on disk, and taking the mutation back would part the trail
     # from the filesystem (F-082).
@@ -498,7 +497,7 @@ fn _audit_fsync_parent(path): i64 {
     var dir = alloc(cut + 1);
     memcpy(dir, path, cut);
     store8(dir + cut, 0);
-    var dfd = file_open(dir, O_RDONLY, 0);
+    var dfd = hapi_open_dir(dir);
     if (dfd < 0) { return dfd; }
     xfsync(dfd);
     file_close(dfd);

@@ -1,6 +1,35 @@
 # `hapi adopt` cannot succeed on a real agnos kernel
 
-**Discovered:** 2026-10-28, P(-1) pass for 1.1.1 ([F-059](../../audit/2026-10-28-audit.md)), running hapi's agnos build on an agnos 1.57.14 kernel booted in QEMU
+> ## ✅ RESOLVED in 1.7.2 (2026-12-24)
+>
+> `adopt`, `fmt` and the rollback of an adopt work on an agnos kernel from
+> 1.57.17 on. Of the three blockers below:
+>
+> - **1, the lock's open** was hapi's. The lock now opens the package
+>   directory through `hapi_open_dir`, which passes `O_DIRECTORY` on every
+>   target.
+> - **2, the lock itself**: agnos 1.57.17's flock#59 takes a directory. No
+>   lock file is needed, so a dotfiles repo gains no new artifact.
+> - **3, the commit**: agnos 1.57.17's ext2 rename#31 replaces an existing
+>   file, atomically with respect to a crash.
+>
+> Measured on an agnos 1.58.2 kernel booted in QEMU, both builds on cyrius
+> 6.7.24. `tests/agnos.tcyr` as of 1.7.1 passed 93 of 100, the seven
+> failures all at the lock. The 1.7.2 suite, which adds `adopt` and its
+> rollback, passes 184 of 184, and reverting the open alone fails 23. The
+> verbs were also run there with the default `HOME=/` scope and the default
+> trail: `adopt`, `status` with a relative path, `list`, `fmt --check`,
+> `rollback`, `link --force --absolute` and `unlink`, each exit 0, with
+> `e2fsck` clean afterwards.
+>
+> A kernel before 1.57.17 still refuses, and still loses nothing.
+
+**Status:** closed in 1.7.2 — see [`CHANGELOG.md`](../../../../CHANGELOG.md)
+§ [1.7.2] *Fixed on agnos*, and the
+[1.7.2 addendum](../../../audit/2026-10-29-audit.md#172-addendum--2026-12-24)
+of the audit. What follows is the report as filed.
+
+**Discovered:** 2026-10-28, P(-1) pass for 1.1.1 ([F-059](../../../audit/2026-10-28-audit.md)), running hapi's agnos build on an agnos 1.57.14 kernel booted in QEMU
 **Severity:** Medium — the verb is unusable on agnos; it fails closed (nothing is lost)
 **Affects:** every hapi agnos build. Invisible under mirshi, which differs from the kernel on all three calls below.
 

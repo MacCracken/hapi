@@ -21,8 +21,17 @@
 #
 # The tests ELF is tests/agnos.tcyr built with `--agnos` — the target-
 # neutral suite that exercises hapi's agnos-conditional code paths directly.
-# The verbs themselves cannot run here (see check 2), so that suite is where
-# F-031/F-039, F-038, F-040 and F-044 are proven on this target.
+# Checks 2-5 run the shipped binary's own verbs (1.7.2, on mirshi 1.13.1;
+# before it mirshi passed no environment and they could not). `link` is not
+# among them: without `--root` its scope here is the host's `/`, and with it
+# mirshi does not serve symlink#63. The suite makes links in a scratch dir.
+#
+# mirshi is a supervisor, not the agnos kernel. It opens a directory without
+# AO_DIRECTORY, which the kernel refuses, and it does not know power_source
+# (#114), which the stdlib asks to tell a kernel with a working directory —
+# so hapi takes the cwd from $PWD here, and from getcwd#113 on the kernel.
+# A change to an agnos arm is run on a booted kernel too
+# (docs/development/state.md, Harnesses).
 
 set -e
 
@@ -48,9 +57,14 @@ fi
 
 FAIL=0
 # Everything this script makes in /tmp goes when it exits, however it exits.
-PKG=""; SMOKE_HOME=""; TLOG="${TMPDIR:-/tmp}/hapi-agnos-tests.$$"
-trap 'rm -rf "$PKG" "$SMOKE_HOME" "$TLOG"' EXIT
+WORK=""; TLOG="${TMPDIR:-/tmp}/hapi-agnos-tests.$$"
+trap 'rm -rf "$WORK" "$TLOG"' EXIT
+# Absolute, because check 3 runs from another directory.
+ELF="$(cd "$(dirname "$ELF")" && pwd)/$(basename "$ELF")"
+MIRSHI="$(cd "$(dirname "$MIRSHI")" && pwd)/$(basename "$MIRSHI")"
 run() { "$MIRSHI" "$ELF" "$@" 2>&1 | grep -v '^mirshi:' || true; }
+# The same, confined to the scratch rootfs: `/` is $WORK/root.
+run_in_root() { "$MIRSHI" --root "$WORK/root" "$ELF" "$@" 2>&1 | grep -v '^mirshi:' || true; }
 
 echo "agnos smoke — $ELF under $MIRSHI"
 
@@ -64,49 +78,57 @@ case "$ver" in
     *)        echo "  FAIL  --version returned: '$ver'"; FAIL=1 ;;
 esac
 
-# 2. The environment gap, asserted rather than assumed.
-#    Real agnos stages `HOME=/ PWD=/` into the init envp at exec
-#    (lib/args_agnos.cyr's header). mirshi passes NO envp, so hapi cannot
-#    resolve a scope root under it. That is a supervisor gap, not a hapi
-#    defect — but it bounds what this harness can check, so it is
-#    recorded here instead of being rediscovered.
-PKG=$(mktemp -d)
-printf '[package]\nname = "smoke"\nversion = "1.0.0"\n\n[[link]]\nsource = "f"\ntarget = ".f"\n' > "$PKG/hapi.cyml"
-echo x > "$PKG/f"
-SMOKE_HOME=$(mktemp -d)
-out=$(HOME="$SMOKE_HOME" XDG_STATE_HOME="$SMOKE_HOME/state" run link "$PKG" | head -1)
-case "$out" in
-    *"HOME is unset"*)
-        echo "  ok    env gap present and correctly diagnosed (mirshi passes no envp)"
-        echo "        -> scope-rooted verbs cannot be exercised under mirshi yet" ;;
-    *)
-        echo "  note  env reaches the child ('$out')"
-        echo "        -> mirshi gained envp support; widen this harness" ;;
-esac
-rm -rf "$PKG" "$SMOKE_HOME"; PKG=""; SMOKE_HOME=""
+# A rootfs holding one package, its header out of canonical order, and the
+# link that package makes.
+WORK=$(mktemp -d)
+mkdir -p "$WORK/root/pkg"
+printf '[package]\nversion = "1.0.0"\nname = "smoke"\n\n[[link]]\ntarget = ".f"\nsource = "f"\n' \
+    > "$WORK/root/pkg/hapi.cyml"
+echo x > "$WORK/root/pkg/f"
+ln -s pkg/f "$WORK/root/.f"
 
-# 3. F-027 — a relative package argument must never yield a non-absolute
-#    `abs_source`. agnos has no getcwd; hapi prefers PWD and REFUSES when
-#    it cannot determine the cwd, rather than writing a trail entry that
-#    violates ADR 0002. Whichever way it goes here, it must not succeed
-#    silently.
-out=$(run link ./relative-pkg | head -2)
+# 2. The init environment arrives. agnos stages `HOME=/` and `PWD=/` at
+#    exec, and mirshi stages the same since 1.13.1, so the default scope is
+#    the root.
+out=$(run_in_root list | head -1)
 case "$out" in
-    # Only a refusal that names the cause (F-112): "could not read manifest"
-    # or "no such" also fit a relative path mis-resolved against `/`, so a
-    # getcwd that fell back to the root passed this check.
-    *"cannot resolve a relative package path"*|*"HOME is unset"*)
-        echo "  ok    relative package argument refused, not silently mis-resolved" ;;
-    *)
-        echo "  FAIL  relative argument produced: '$out'"; FAIL=1 ;;
+    "scope: /") echo "  ok    \$HOME reaches the child: $out" ;;
+    *)          echo "  FAIL  list returned: '$out'"; FAIL=1 ;;
 esac
 
-# 4. Exit-code contract holds on agnos too.
+# 3. F-027 — a relative package argument resolves from the working
+#    directory, to an absolute path. Run from a directory other than `/`, so
+#    a cwd that fell back to the root cannot pass (F-112).
+out=$(cd "$WORK/root" && run fmt pkg --check | head -1)
+case "$out" in
+    "$WORK/root/pkg/hapi.cyml: not formatted")
+        echo "  ok    a relative package argument resolves from the working directory" ;;
+    *)  echo "  FAIL  relative argument produced: '$out'"; FAIL=1 ;;
+esac
+
+# 4. The manifest writer: `fmt` locks the package directory, stages, and
+#    renames over the manifest. The second run must find it canonical.
+out=$(run_in_root fmt /pkg | head -1)
+again=$(run_in_root fmt /pkg --check | head -1)
+case "$out|$again" in
+    "formatted /pkg/hapi.cyml|/pkg/hapi.cyml: already formatted")
+        echo "  ok    fmt rewrites a manifest" ;;
+    *)  echo "  FAIL  fmt returned: '$out', then '$again'"; FAIL=1 ;;
+esac
+
+# 5. status reads a link and its manifest row.
+out=$(run_in_root status /pkg | tail -1)
+case "$out" in
+    "status 1 / 1 OK") echo "  ok    status sees the link: $out" ;;
+    *)                 echo "  FAIL  status returned: '$out'"; FAIL=1 ;;
+esac
+
+# 6. Exit-code contract holds on agnos too.
 "$MIRSHI" "$ELF" bogusverb > /dev/null 2>&1 && rc=0 || rc=$?
 if [ "$rc" = "2" ]; then echo "  ok    unknown verb exits 2 on agnos"
 else echo "  FAIL  unknown verb exited $rc, expected 2"; FAIL=1; fi
 
-# 5. The agnos-conditional code paths, run on the target (tests/agnos.tcyr).
+# 7. The agnos-conditional code paths, run on the target (tests/agnos.tcyr).
 #    The summary line must report zero failures AND the binary must exit 0;
 #    a crash mid-suite prints no summary, so neither alone is enough.
 "$MIRSHI" "$TESTS" > "$TLOG" 2>&1 && trc=0 || trc=$?

@@ -76,8 +76,9 @@ hash.**
 - **Negative** — a commented manifest cannot be formatted without losing
   its comments. Notes have to live in the body. A value with a backslash
   cannot be formatted at all until the parser gains an un-escape, which
-  is v2.0. On a real agnos kernel the rename cannot replace an existing
-  file (F-059), so `fmt` there fails safe, as `adopt` does.
+  is v2.0. On an agnos kernel before 1.57.17 the rename cannot replace an
+  existing file (F-059), so `fmt` there fails safe, as `adopt` does. On a
+  newer one both work since 1.7.2.
 - **Neutral** — the blank line before `---` is `fmt`'s framing, not part
   of the canonical form, which the body never enters. The parser's
   recording costs nothing when off: each site checks one global before

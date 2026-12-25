@@ -5360,6 +5360,37 @@ fn test_fmt_refusals() {
     return 0;
 }
 
+# What `hapi fmt` says of a package argument that is not a directory. The
+# lock opens a directory and refuses anything else, but the lock is not
+# what is wrong with a file: it has no manifest to read. A FIFO there was
+# opened, and waited on, through 1.7.1.
+fn test_fmt_names_a_package_that_is_not_one() {
+    test_group("fmt: a file where the package should be has no manifest to read (1.7.2)");
+
+    var d = _test_scratch_dir();
+    var notes = _fsl_path_join(d, "notes");
+    _test_write_file(notes, "not a package");
+    var av = _cli_av("hapi fmt");
+    _cli_add(av, notes);
+    _cli_expect(av, 1, "", _test_cat(_test_cat("hapi: could not read the manifest (",
+      _fsl_path_join(notes, "hapi.cyml")), ")\n"), "a regular file");
+
+    var fifo = _fsl_path_join(d, "fifo");
+    assert_eq(_r171_mkfifo(fifo), 0, "a FIFO is planted");
+    var avf = _cli_av("hapi fmt");
+    _cli_add(avf, fifo);
+    _cli_expect(avf, 1, "", _test_cat(_test_cat("hapi: could not read the manifest (",
+      _fsl_path_join(fifo, "hapi.cyml")), ")\n"), "a FIFO, without waiting on it");
+
+    var none = _fsl_path_join(d, "none");
+    var avn = _cli_av("hapi fmt");
+    _cli_add(avn, none);
+    _cli_expect(avn, 1, "", _test_cat(_test_cat("hapi: could not lock the package directory of ",
+      _fsl_path_join(none, "hapi.cyml")), "\n"), "a directory that is not there");
+    _cli_reset(0);
+    return 0;
+}
+
 fn test_fmt_crlf_and_dry_run() {
     test_group("fmt: keeps CR LF, and --dry-run writes nothing (1.7.0)");
 
@@ -6043,6 +6074,19 @@ fn test_rename_noreplace() {
     assert_eq(hapi_rename_noreplace(a, c), 0, "an absent name takes it");
     assert_eq(link_probe_kind(link_probe(a)), HAPI_LP_ABSENT, "the old name is gone");
     assert_eq(link_probe_kind(link_probe(c)), HAPI_LP_FILE, "the new one holds the file");
+
+    # The unlink really fails: the second name is taken back, and the file
+    # keeps the one it had. (Not so for a user no permission bit stops.)
+    var ro = _fsl_path_join(d, "ro");
+    hapi_mkdir(ro, 0x1C0);
+    var held = _fsl_path_join(ro, "f");
+    _test_write_file(held, "stays");
+    sys_chmod(ro, 0x140);
+    var to = _fsl_path_join(d, "to");
+    assert(hapi_rename_noreplace(held, to) < 0, "a file whose directory is read-only does not move");
+    assert_eq(link_probe_kind(link_probe(held)), HAPI_LP_FILE, "it is where it was");
+    assert_eq(link_probe_kind(link_probe(to)), HAPI_LP_ABSENT, "under that name alone");
+    sys_chmod(ro, 0x1C0);
     return 0;
 }
 
@@ -7603,6 +7647,7 @@ fn main() {
     test_fmt_formats();
     test_fmt_refuses_what_it_would_drop();
     test_fmt_refusals();
+    test_fmt_names_a_package_that_is_not_one();
     test_fmt_crlf_and_dry_run();
     test_cli_fmt();
     test_resolve_relative_link_texts();

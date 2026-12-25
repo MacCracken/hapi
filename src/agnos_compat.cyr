@@ -6,8 +6,9 @@
 # arities/argument-semantics, or names a syscall agnos lacks entirely.
 # These thin wrappers centralize the divergence so the call sites in cmd/*,
 # manifest_write, fs_link and audit stay target-clean. On every non-agnos
-# target each wrapper forwards verbatim to the original Linux/mac call, so
-# behavior there is unchanged (the compiler folds the indirection away).
+# target a wrapper forwards to the original Linux/mac call. What it adds
+# there, it adds after a failure: whether the name is gone all the same
+# (hapi_unlink, hapi_rmdir, F-118).
 #
 # The agnos syscall ABI referenced below is documented in the agnos repo's
 # docs/development/agnos-userland-abi.md.
@@ -17,63 +18,162 @@ include "lib/string.cyr"
 include "lib/io.cyr"
 include "src/out.cyr"
 
-# unlink(path). Linux: unlink(path). agnos: unlink(path, pathlen) — the
-# path length is an explicit argument (no NUL-scan in the kernel).
-fn hapi_unlink(path): i64 {
+# 1 when a name is seen at `path`: a file, a directory, or a symlink,
+# dangling or not. 0 says only that none was seen; the path may be one hapi
+# cannot ask about. hapi_name_gone is the certain answer. agnos's buffer is
+# its longest link body: before 1.57.18, readlink#70 answered -1 for a body
+# that did not fit.
+#ifdef CYRIUS_TARGET_AGNOS
+var _hac_rl[512];                     # module scope: 512 words, 4096 bytes
+#endif
+fn hapi_name_seen(path): i64 {
     #ifdef CYRIUS_TARGET_AGNOS
-    return sys_unlink(path, strlen(path));
+    if (sys_readlink(path, strlen(path), &_hac_rl, 4096) > 0) { return 1; }
+    var st[STAT_BUFSZ];
+    if (sys_stat(path, strlen(path), &st) >= 0) { return 1; }
+    return 0;
     #else
-    return sys_unlink(path);
+    var lb[8];
+    var n = sys_readlink(path, &lb, 8);
+    if (n > 0 || n == 0 - 22) { return 1; }    # a link; EINVAL: not a link
+    return 0;
     #endif
 }
 
+# 1 when nothing is at `path`, for certain: ENOENT, or on agnos, where
+# every failure is -1, no name seen under an ancestor that is a directory.
+fn hapi_name_gone(path): i64 {
+    #ifdef CYRIUS_TARGET_AGNOS
+    if (hapi_name_seen(path) == 1) { return 0; }
+    return hapi_open_absent(path, 0 - 1);
+    #else
+    var lb[8];
+    if (sys_readlink(path, &lb, 8) == 0 - 2) { return 1; }
+    return 0;
+    #endif
+}
+
+# A failure answer does not mean that nothing changed (F-118). Since agnos
+# 1.57.20, unlink#30, rmdir#10 and rename#31 answer -1 with the name already
+# changed when the old file's blocks could not be freed (a damaged
+# filesystem) or its inode not written, and rename(2) warns of the same over
+# NFS. Read as a refusal, such an answer had `adopt` undo a move by removing
+# the file's last name.
+# So a removal is judged by whether the name is gone, and a caller of
+# hapi_rename looks at the destination before it undoes anything.
+
+# Test hook: the next `n` unlink, rename and rmdir calls that succeed answer
+# a failure. No test can damage the filesystem it runs on. 0 in the binary;
+# nothing but tests sets it.
+var _hac_lost_answers = 0;
+fn hapi_test_lose_answers(n): i64 { _hac_lost_answers = n; return 0; }
+fn _hac_answer(rc): i64 {
+    if (rc < 0 || _hac_lost_answers == 0) { return rc; }
+    _hac_lost_answers = _hac_lost_answers - 1;
+    return 0 - 5;                              # EIO
+}
+
+# What a removal of `path`, where a name was, comes to: 0 when the name is
+# gone, whatever the call answered.
+fn _hac_removal(path, rc): i64 {
+    if (rc < 0 && hapi_name_gone(path) == 1) { return 0; }
+    return rc;
+}
+
+# unlink(path). Linux: unlink(path). agnos: unlink(path, pathlen) — the
+# path length is an explicit argument (no NUL-scan in the kernel). 0 when
+# the name is gone; a name that was not there is a failure on every target.
+fn hapi_unlink(path): i64 {
+    #ifdef CYRIUS_TARGET_AGNOS
+    var was = hapi_name_seen(path);
+    var rc = _hac_answer(sys_unlink(path, strlen(path)));
+    if (was == 0) { return rc; }
+    #else
+    var rc = _hac_answer(sys_unlink(path));
+    if (rc == 0 - 2) { return rc; }            # ENOENT: it was not there
+    #endif
+    return _hac_removal(path, rc);
+}
+
+# stat(path, buf), following the last component; `buf` is STAT_BUFSZ bytes.
+# agnos takes the path length.
+fn hapi_stat(path, buf): i64 {
+    #ifdef CYRIUS_TARGET_AGNOS
+    return sys_stat(path, strlen(path), buf);
+    #else
+    return sys_stat(path, buf);
+    #endif
+}
+
+# How many names the file at `path` has, or 0 when it cannot be asked.
+fn hapi_links(path): i64 {
+    var st = alloc(STAT_BUFSZ);
+    if (hapi_stat(path, st) < 0) { return 0; }
+    var n = load64(st + STAT_NLINK);
+    #ifdef CYRIUS_ARCH_AARCH64
+    n = n & 0xFFFFFFFF;
+    #endif
+    return n;
+}
+
 # rename(old -> new). Linux: rename(old, new). agnos: rename(old, oldlen,
-# new, newlen) — 4-arg, a4 in r10.
+# new, newlen) — 4-arg, a4 in r10. Both replace an existing `new` in one
+# step; agnos's ext2 has since kernel 1.57.17, and refused one before it.
+# The answer is the kernel's: after a failure, look at `new` (F-118).
 fn hapi_rename(old, new): i64 {
     #ifdef CYRIUS_TARGET_AGNOS
-    return sys_rename(old, strlen(old), new, strlen(new));
+    return _hac_answer(sys_rename(old, strlen(old), new, strlen(new)));
     #else
-    return sys_rename(old, new);
+    return _hac_answer(sys_rename(old, new));
+    #endif
+}
+
+# link(old, new): a second name for a file, refused when `new` exists.
+# Linux: link(old, new). agnos: link(old, oldlen, new, newlen).
+fn hapi_link(old, new): i64 {
+    #ifdef CYRIUS_TARGET_AGNOS
+    return sys_link(old, strlen(old), new, strlen(new));
+    #else
+    return sys_link(old, new);
     #endif
 }
 
 # rename(old -> new) that never replaces an existing `new` (F-071). A
 # plain rename(2) does, and adopt moved the user's file over whatever was
 # at the package-side name: a second adopt deriving the same name, or a
-# `git pull` landing a file there, lost one of them. Linux: link(2), then
-# unlink(2) — link fails with EEXIST atomically, and a crash between the
-# two leaves the file under both names, never neither. A filesystem with
-# no hard links (EPERM, EOPNOTSUPP) falls back to a probe and a rename,
-# which the caller's lock serializes against every other hapi. agnos: the
-# probe and a rename (a real kernel's rename refuses an existing name,
-# F-059; mirshi's does not). Returns 0, or <0: -17 when `new` exists.
+# `git pull` landing a file there, lost one of them. So link(2), then
+# unlink(2): link refuses an existing name atomically, and a crash between
+# the two leaves the file under both names, never neither. A filesystem
+# with no hard links falls back to a probe and a rename, which the
+# caller's lock serializes against every other hapi.
+#
+# Through 1.7.1 the agnos arm was that probe and rename alone, resting on a
+# kernel whose rename refused an existing name. Since agnos 1.57.17 rename
+# replaces one, so a name created between the two was lost. link#32 refuses
+# it in the kernel, on every agnos.
+#
+# Returns 0 when the file is at `new` alone, or <0: -17 when `new` exists.
 fn hapi_rename_noreplace(old, new): i64 {
-    #ifdef CYRIUS_TARGET_AGNOS
-    var lb[8];
-    if (hapi_readlink(new, &lb, 8) > 0) { return 0 - 17; }      # a link, dangling or not
-    var st = alloc(STAT_BUFSZ);
-    if (sys_stat(new, strlen(new), st) >= 0) { return 0 - 17; }
-    return hapi_rename(old, new);
-    #else
-    var rc = sys_link(old, new);
+    var rc = hapi_link(old, new);
     if (rc == 0) {
-        if (hapi_unlink(old) < 0) {
-            hapi_unlink(new);
-            return 0 - 1;
-        }
-        return 0;
+        if (hapi_unlink(old) == 0 || hapi_name_gone(old) == 1) { return 0; }
+        # The new name is taken back only while it is not the file's last:
+        # the old one is seen, and is this file's, not one just created
+        # there. Through 1.7.1 it went on any failure (F-118).
+        if (hapi_name_seen(old) == 1 && hapi_links(new) > 1) { hapi_unlink(new); }
+        return 0 - 1;
     }
     if (rc == 0 - 17 || rc == 0 - 18) { return rc; }     # EEXIST, EXDEV
-    var lb[8];
-    if (sys_readlink(new, &lb, 8) != 0 - 2) { return 0 - 17; }   # not ENOENT
-    return hapi_rename(old, new);
-    #endif
+    if (hapi_name_gone(new) == 0) { return 0 - 17; }
+    rc = hapi_rename(old, new);
+    if (rc < 0 && hapi_name_gone(old) == 1 && hapi_name_seen(new) == 1) { return 0; }
+    return rc;
 }
 
-# Ignore signal `sig` (1.7.1): rt_sigaction with SIG_IGN. Linux only;
-# agnos has no signals, and a write to a pipe nobody reads answers -1
-# there. The kernel's struct sigaction is handler, flags, restorer, mask
-# on both x86_64 and arm64.
+# Ignore signal `sig` (1.7.1): rt_sigaction with SIG_IGN. Linux only: hapi
+# ignores just SIGPIPE, which agnos never raises — a write to a pipe
+# nobody reads answers -1 there. The kernel's struct sigaction is handler,
+# flags, restorer, mask on both x86_64 and arm64.
 fn hapi_ignore_signal(sig): i64 {
     #ifdef CYRIUS_TARGET_AGNOS
     return 0;
@@ -160,6 +260,15 @@ fn hapi_open_nofollow(path, flags): i64 {
     return file_open(path, flags | O_NOFOLLOW, 0);
 }
 
+# Open the directory `path` for its lock or its fsync. O_DIRECTORY on every
+# target: agnos opens a directory no other way (its open#7 answers -1), and
+# the other kernels then refuse a path that is not one. Through 1.7.1 the
+# manifest lock left it out, so `adopt` and `fmt` stopped at the lock on
+# agnos (F-059). mirshi opens the directory either way, and hid it.
+fn hapi_open_dir(path): i64 {
+    return file_open(path, O_RDONLY | O_DIRECTORY, 0);
+}
+
 # Open `path` only if it is a regular file (F-091), with `flags` and, for
 # a create, `mode`. Through 1.7.0 the manifest, the trail and a snapshot
 # source were opened plainly, and a FIFO there blocked hapi forever:
@@ -189,11 +298,7 @@ fn hapi_open_regular(path, flags, mode): i64 {
 # 1 when `path` exists (stat follows the last component).
 fn hapi_exists(path): i64 {
     var st = alloc(STAT_BUFSZ);
-    #ifdef CYRIUS_TARGET_AGNOS
-    if (sys_stat(path, strlen(path), st) >= 0) { return 1; }
-    #else
-    if (sys_stat(path, st) >= 0) { return 1; }
-    #endif
+    if (hapi_stat(path, st) >= 0) { return 1; }
     return 0;
 }
 
@@ -280,12 +385,17 @@ fn hapi_mkdir_made(path, mode): i64 {
 
 # rmdir(path). Linux: rmdir(path) — refuses a non-empty directory and does
 # not follow a symlink. agnos: rmdir(path, pathlen), -1 for every failure.
+# 0 when the name is gone, as hapi_unlink.
 fn hapi_rmdir(path): i64 {
     #ifdef CYRIUS_TARGET_AGNOS
-    return sys_rmdir(path, strlen(path));
+    var was = hapi_name_seen(path);
+    var rc = _hac_answer(sys_rmdir(path, strlen(path)));
+    if (was == 0) { return rc; }
     #else
-    return sys_rmdir(path);
+    var rc = _hac_answer(sys_rmdir(path));
+    if (rc == 0 - 2) { return rc; }            # ENOENT: it was not there
     #endif
+    return _hac_removal(path, rc);
 }
 
 # 1 when an O_CREAT|O_EXCL open that failed with `err` failed because the
@@ -346,5 +456,5 @@ fn hapi_open_absent(path, err): i64 {
 
 # NOTE: `file_append_locked` is NOT shimmed here. As of the cyrius 6.4.x
 # stdlib, lib/io.cyr provides an agnos-aware implementation (LOCK_EX hold +
-# explicit SEEK_END, since the agnos kernel does not honor AO_APPEND yet) —
+# explicit SEEK_END, since an agnos kernel before 1.58.0 ignores AO_APPEND) —
 # more correct than an append-flag open. Defining one here would shadow it.

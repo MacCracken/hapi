@@ -6,10 +6,15 @@
 # the `#ifdef CYRIUS_TARGET_AGNOS` arms in src/ execute in CI (F-043): through
 # 1.1.0 the agnos build was compile-only there, and the smoke skipped.
 #
-# tests/hapi.tcyr cannot be this file. It leans on Linux file modes, a working
-# directory and relative paths, none of which agnos has. So the rules here are:
-# absolute paths only, no chmod, and no environment — mirshi passes the child
-# no envp, so $HOME / $PWD / $XDG_STATE_HOME are all unset.
+# tests/hapi.tcyr cannot be this file. It leans on chmod, on an environment it
+# sets, and on running from the repository root, none of which an agnos run
+# offers. So the rules here are: absolute paths, no chmod, and nothing read
+# from the environment. The one group that needs a working directory sets its
+# own (test_relative_package_argument).
+#
+# mirshi is not the agnos kernel: it opens a directory without AO_DIRECTORY,
+# which the kernel refuses. Run this suite on a booted kernel too when a
+# change touches the agnos arms (docs/development/state.md, Harnesses).
 
 include "src/agnos_compat.cyr"
 include "src/manifest.cyr"
@@ -25,6 +30,7 @@ include "src/cmd/sync.cyr"
 include "src/cmd/rollback.cyr"
 include "src/cmd/checkpoint.cyr"
 include "src/cmd/fmt.cyr"
+include "src/cmd/adopt.cyr"
 include "tests/scratch.cyr"
 include "tests/helpers.cyr"
 
@@ -38,6 +44,23 @@ fn _ta_holds(path, content): i64 {
     file_close(fd);
     if (n != want) { return 0; }
     return memeq(buf, content, want);
+}
+
+# Create `path` holding `content`, with permission bits `mode` (less the
+# umask, where there is one).
+fn _ta_write_mode(path, content, mode): i64 {
+    var fd = file_open(path, O_WRONLY | O_CREAT | O_EXCL, mode);
+    if (fd < 0) { return fd; }
+    var n = file_write(fd, content, strlen(content));
+    file_close(fd);
+    return n;
+}
+
+# The permission bits of the file at `path`, or -1.
+fn _ta_mode(path): i64 {
+    var st = alloc(STAT_BUFSZ);
+    if (hapi_stat(path, st) < 0) { return 0 - 1; }
+    return load64(st + STAT_MODE) & 0x1FF;
 }
 
 # F-031 / F-039. The agnos arm used to pre-check with readlink and open
@@ -127,8 +150,9 @@ fn test_absent_trail_is_empty() {
 }
 
 # The trail's append path on this target: file_append_locked (LOCK_EX plus an
-# explicit SEEK_END on agnos, which does not honour AO_APPEND), the torn-tail
-# probe, and xfsync (a global sync on agnos).
+# explicit SEEK_END on agnos, whose kernel ignored AO_APPEND before 1.58.0), the
+# torn-tail probe, and xfsync (one file from kernel 1.57.18 on, a global sync
+# before that).
 fn test_trail_roundtrip() {
     test_group("audit: append then read back");
 
@@ -146,6 +170,12 @@ fn test_trail_roundtrip() {
     var r_t, r_v = audit_read_r(path);
     assert_eq(is_err_result(r_t), 0, "the trail reads");
     if (is_err_result(r_t) == 0) { assert_eq(vec_len(r_v), 2, "both entries come back"); }
+
+    # The reader takes the trail's lock shared (F-102). Its agnos arm took
+    # none through 1.7.1, in the belief that flock#59 has no shared mode.
+    var fd = file_open(path, O_RDONLY, 0);
+    assert_eq(xflock(fd, LOCK_SH), 0, "a read-only fd takes a shared lock on this target");
+    file_close(fd);
     return 0;
 }
 
@@ -181,6 +211,46 @@ fn test_manifest_roundtrip() {
     return 0;
 }
 
+# F-105 on this target: a rewrite keeps the manifest's permission bits and
+# refuses one with another hard link. The agnos arm did neither through
+# 1.7.1. It could not commit a rewrite there at all (F-059), so nothing
+# showed it.
+fn test_manifest_rewrite_keeps_mode_and_links() {
+    test_group("manifest_write: a rewrite keeps the mode, and refuses a hard link (F-105)");
+
+    var d = _test_scratch_dir();
+    var m = _fsl_path_join(d, "hapi.cyml");
+    assert(_ta_write_mode(m, _test_hdr("p"), 0x1A0) > 0, "a 0640 manifest is written");
+    var before = _ta_mode(m);
+    assert(before >= 0 && before != 0x1A4, "its mode is not the 0644 default");
+    assert_eq(manifest_append_link_row(m, "n", ".n"), 0, "a row is appended");
+    assert_eq(_ta_mode(m), before, "the manifest keeps its mode");
+
+    assert_eq(hapi_link(m, _fsl_path_join(d, "other-name")), 0, "a second name for the manifest");
+    assert_eq(manifest_append_link_row(m, "o", ".o"), 0 - HapiMfwHardLinked,
+        "a hard-linked manifest is refused");
+    assert_eq(_test_links(m), 1, "and is unchanged");
+    return 0;
+}
+
+# F-059: the package-directory lock opens a directory, which agnos does only
+# with AO_DIRECTORY. On a real kernel `adopt` and `fmt` stopped there.
+fn test_open_dir() {
+    test_group("agnos_compat: a directory opens for its lock, and only a directory (F-059)");
+
+    var d = _test_scratch_dir();
+    var fd = hapi_open_dir(d);
+    assert(fd >= 0, "a directory opens");
+    if (fd >= 0) {
+        assert_eq(xflock(fd, LOCK_EX), 0, "and takes an exclusive lock");
+        file_close(fd);
+    }
+    var f = _fsl_path_join(d, "f");
+    _test_write_file(f, "x");
+    assert(hapi_open_dir(f) < 0, "a regular file is refused");
+    return 0;
+}
+
 # The --backup-to copy on this target: no-follow source open, exclusive
 # destination create.
 fn test_backup_copy() {
@@ -200,6 +270,15 @@ fn test_backup_copy() {
     _test_write_file(src, "newer");
     assert(hapi_backup_copy(src, dst) < 0, "an existing destination is refused");
     assert_eq(_ta_holds(dst, "the bytes --force would delete"), 1, "and keeps the first snapshot");
+
+    # F-084: the snapshot keeps its source's permission bits. The agnos arm
+    # gave every snapshot 0600 through 1.7.1.
+    var group = _fsl_path_join(d, "shared");
+    assert(_ta_write_mode(group, "s", 0x1A0) > 0, "a 0640 source is written");
+    var snap = _fsl_path_join(d, "snap/shared");
+    assert_eq(hapi_backup_copy(group, snap), 0, "it copies");
+    assert(_ta_mode(group) >= 0, "the source's mode reads");
+    assert_eq(_ta_mode(snap), _ta_mode(group), "and the snapshot has the source's mode");
     return 0;
 }
 
@@ -230,6 +309,11 @@ fn test_fs_shims() {
     assert_eq(hapi_rename(a, b), 0, "rename succeeds");
     assert_eq(_ta_holds(b, "moved"), 1, "the content moved");
     assert(file_open(a, O_RDONLY, 0) < 0, "the old name is gone");
+    _test_write_file(a, "newer");
+    assert_eq(hapi_rename(a, b), 0, "a rename replaces an existing name");
+    assert_eq(_ta_holds(b, "newer"), 1, "with the new content");
+    assert(hapi_rename(a, b) < 0, "a rename of a name that is not there fails");
+    assert_eq(_ta_holds(b, "newer"), 1, "and leaves the other alone");
     assert_eq(hapi_unlink(b), 0, "unlink succeeds");
 
     var names = vec_new();
@@ -250,7 +334,7 @@ fn test_fs_shims() {
 # The verbs themselves on this target, with the scope at "/" — agnos's own
 # default (it stages HOME=/), which through 1.1.0 contained nothing, so
 # every row of every verb was refused there (F-047). The scope and trail
-# are set directly: mirshi passes no environment.
+# are set directly, so the test does not depend on what a runner passes.
 fn test_verbs_with_root_scope() {
     test_group("link / status / unlink round trip with the scope at /");
 
@@ -432,10 +516,110 @@ fn test_absolute_round_trip() {
     return 0;
 }
 
+# F-068 on this target: the new link replaces the file in one rename, so a
+# link that cannot be made leaves the file. The agnos arm removed the file
+# first through 1.7.1. A name already at the link's temporary name makes the
+# symlink fail on every target.
+fn test_force_replaces_in_one_step() {
+    test_group("link --force: the file is replaced in one step, with the scope at / (F-068)");
+
+    var d = _test_scratch_dir();
+    var pkg = _fsl_path_join(d, "pf");
+    hapi_mkdir(pkg, 0x1C0);
+    _ta_sync_manifest(pkg, "agnos-f", d, "a");
+    var tgt = _fsl_path_join(d, "a");
+    _test_write_file(tgt, "the user's own");
+    link_set_scope_root("/");
+    audit_set_trail_path(_fsl_path_join(d, "audit.jsonl"));
+
+    assert_eq(cmd_link(pkg, 0), 1, "without --force the file is a conflict");
+    var staged = _fsl_path_join(d, _test_cat(".hapi-new-", hapi_itoa(sys_getpid())));
+    _test_write_file(staged, "not hapi's");
+    assert_eq(cmd_link(pkg, 1), 1, "--force fails when the link cannot be made");
+    assert_eq(_ta_holds(tgt, "the user's own"), 1, "and the file is as it was");
+    assert_eq(_ta_holds(staged, "not hapi's"), 1, "and so is the name in the way");
+    hapi_unlink(staged);
+
+    assert_eq(cmd_link(pkg, 1), 0, "--force replaces the file");
+    assert_eq(link_probe_kind(link_probe(tgt)), HAPI_LP_SYMLINK, "with a link");
+    assert_eq(_ta_holds(tgt, "a"), 1, "that resolves to the source");
+    assert_eq(link_probe_kind(link_probe(staged)), HAPI_LP_ABSENT, "and leaves no temporary name");
+    link_set_scope_root(0);
+    audit_set_trail_path(0);
+    return 0;
+}
+
+# F-059: adopt end to end, and its reversal. On a real agnos kernel it
+# stopped at the lock, and would have stopped at the manifest's rename.
+fn test_adopt_round_trip() {
+    test_group("adopt: a file into a package, then rollback, with the scope at / (F-059)");
+
+    var d = _test_scratch_dir();
+    var pkg = _fsl_path_join(d, "pkg");
+    hapi_mkdir(pkg, 0x1C0);
+    _test_manifest_at(pkg, _test_hdr("agnos-ad"));
+    var m = _fsl_path_join(pkg, "hapi.cyml");
+    var tgt = _fsl_path_join(d, ".rc");
+    var src = _fsl_path_join(pkg, "rc");
+    _test_write_file(tgt, "the user's rc");
+    var trail = _fsl_path_join(d, "audit.jsonl");
+    link_set_scope_root("/");
+    audit_set_trail_path(trail);
+
+    assert_eq(cmd_adopt(tgt, pkg), 0, "adopt succeeds");
+    assert_eq(link_probe_kind(link_probe(tgt)), HAPI_LP_SYMLINK, "a link stands where the file was");
+    assert_eq(_ta_holds(src, "the user's rc"), 1, "the file is in the package");
+    assert_eq(_ta_holds(tgt, "the user's rc"), 1, "and the link resolves to it");
+    assert_eq(_test_links(m), 1, "the manifest has its row");
+    assert_eq(cmd_status(pkg), 0, "status agrees");
+    var entries = audit_read(trail);
+    assert(vec_len(entries) == 1 && hapi_cstr_eq(hae_op(vec_get(entries, 0)), "adopt") == 1,
+      "one op:adopt entry is written");
+
+    assert_eq(cmd_rollback(), 0, "rollback");
+    assert_eq(link_probe_kind(link_probe(tgt)), HAPI_LP_FILE, "the file is back");
+    assert_eq(_ta_holds(tgt, "the user's rc"), 1, "as it was");
+    assert_eq(link_probe_kind(link_probe(src)), HAPI_LP_ABSENT, "the package no longer holds it");
+    assert_eq(_test_links(m), 0, "and the row is gone");
+    link_set_scope_root(0);
+    audit_set_trail_path(0);
+    return 0;
+}
+
+# F-027: a relative package argument is resolved from the working directory
+# the kernel reports. agnos has had one since 1.57.18; hapi took $PWD's word
+# for it through 1.7.1.
+fn test_relative_package_argument() {
+    test_group("a relative package argument resolves from the working directory (F-027)");
+
+    var d = _test_scratch_dir();
+    var pkg = _fsl_path_join(d, "pkg");
+    hapi_mkdir(pkg, 0x1C0);
+    _ta_sync_manifest(pkg, "agnos-rel", d, "a");
+    var was = _fsl_getcwd();
+    # A supervisor without agnos 1.57.18's calls declines the chdir.
+    if (was == 0 || sys_chdir(d) == 0 - 38) {
+        assert_skip("no working directory to change on this target");
+        return 0;
+    }
+    assert_eq(hapi_cstr_eq(fsl_canonical_arg("pkg"), pkg), 1, "`pkg` is <cwd>/pkg");
+    assert_eq(hapi_cstr_eq(fsl_canonical_arg("./x/../pkg"), pkg), 1, "and so is `./x/../pkg`");
+    link_set_scope_root("/");
+    audit_set_trail_path(_fsl_path_join(d, "audit.jsonl"));
+    assert_eq(cmd_link("pkg", 0), 0, "link pkg");
+    assert_eq(_ta_holds(_fsl_path_join(d, "a"), "a"), 1, "the link resolves to its source");
+    var entries = audit_read(_fsl_path_join(d, "audit.jsonl"));
+    assert(vec_len(entries) == 1 && hapi_cstr_eq(hae_abs_source(vec_get(entries, 0)),
+      _fsl_path_join(pkg, "a")) == 1, "and the trail's abs_source is absolute");
+    link_set_scope_root(0);
+    audit_set_trail_path(0);
+    assert_eq(sys_chdir(was), 0, "back to where the run began");
+    return 0;
+}
+
 # 1.7.0: fmt rewrites through the writer's lock, read and atomic rename,
-# whose agnos arms the manifest round trip above also runs. A real kernel
-# cannot rename over an existing file (F-059; issues/2026-10-28-adopt-on-agnos-kernel.md), which fmt shares with
-# adopt; mirshi can.
+# whose agnos arms the manifest round trip above also runs. On a real
+# agnos kernel it stopped at the lock through 1.7.1 (F-059).
 fn test_fmt_round_trip() {
     test_group("fmt: format a manifest and keep its body, with absolute paths");
 
@@ -450,9 +634,6 @@ fn test_fmt_round_trip() {
     return 0;
 }
 
-# F-071: adopt's move never replaces the package-side name. A file, a
-# link or a dangling link already there refuses it; an absent name takes
-# it, and the old name is gone.
 # F-089: on agnos any stat failure read as an absent trail, so a trail
 # under a regular file read as empty. It is an error on every target.
 fn test_trail_under_a_file_is_an_error() {
@@ -468,6 +649,9 @@ fn test_trail_under_a_file_is_an_error() {
     return 0;
 }
 
+# F-071: adopt's move never replaces the package-side name. A file, a
+# link or a dangling link already there refuses it; an absent name takes
+# it, and the old name is gone.
 fn test_rename_noreplace() {
     test_group("adopt's move never replaces what is at the package-side name (F-071)");
 
@@ -486,6 +670,144 @@ fn test_rename_noreplace() {
     assert_eq(hapi_rename_noreplace(a, c), 0, "an absent name takes it");
     assert_eq(link_probe_kind(link_probe(a)), HAPI_LP_ABSENT, "the old name is gone");
     assert_eq(link_probe_kind(link_probe(c)), HAPI_LP_FILE, "the new one holds the file");
+    return 0;
+}
+
+# F-118: a call can change the name and still answer a failure. agnos does
+# it since 1.57.20 when the old file's blocks cannot be freed, on a damaged
+# filesystem. The hook loses the answers of calls that worked.
+fn test_lost_answers_in_the_shims() {
+    test_group("agnos_compat: a change that answered a failure is judged by the name (F-118)");
+
+    var d = _test_scratch_dir();
+    var f = _fsl_path_join(d, "f");
+    _test_write_file(f, "f");
+    hapi_test_lose_answers(1);
+    assert_eq(hapi_unlink(f), 0, "an unlink whose answer is lost has removed the name");
+    assert_eq(hapi_name_gone(f), 1, "and the name is gone");
+    hapi_test_lose_answers(1);
+    assert(hapi_unlink(f) < 0, "an unlink of a name that is not there is still a failure");
+    hapi_test_lose_answers(0);
+
+    var sub = _fsl_path_join(d, "sub");
+    hapi_mkdir(sub, 0x1C0);
+    _test_write_file(_fsl_path_join(sub, "in"), "in");
+    assert(hapi_rmdir(sub) < 0, "an rmdir of a directory with a file in it is a failure");
+    assert_eq(hapi_name_seen(sub), 1, "and the directory is there");
+    hapi_unlink(_fsl_path_join(sub, "in"));
+    hapi_test_lose_answers(1);
+    assert_eq(hapi_rmdir(sub), 0, "an rmdir whose answer is lost has removed the directory");
+    hapi_test_lose_answers(0);
+
+    # adopt's move is a link and an unlink. When the unlink's failure was
+    # taken at its word, the new name, by then the file's only one, went.
+    var a = _fsl_path_join(d, "a");
+    var b = _fsl_path_join(d, "b");
+    _test_write_file(a, "the only copy");
+    hapi_test_lose_answers(1);
+    assert_eq(hapi_rename_noreplace(a, b), 0, "a move whose unlink's answer is lost is done");
+    hapi_test_lose_answers(0);
+    assert_eq(_ta_holds(b, "the only copy"), 1, "and the file is at its new name");
+    assert_eq(hapi_name_gone(a), 1, "alone");
+
+    # Where no hard link can be made, the move is a rename. A directory
+    # stands for such a filesystem: it takes no second name on any target.
+    var x = _fsl_path_join(d, "x");
+    var y = _fsl_path_join(d, "y");
+    hapi_mkdir(x, 0x1C0);
+    hapi_test_lose_answers(1);
+    assert_eq(hapi_rename_noreplace(x, y), 0, "a move by rename whose answer is lost is done");
+    hapi_test_lose_answers(0);
+    assert(hapi_name_gone(x) == 1 && hapi_name_seen(y) == 1, "and only the new name is there");
+
+    # Seen, gone, and neither.
+    var dl = _fsl_path_join(d, "dl");
+    hapi_symlink("nowhere", dl);
+    assert_eq(hapi_name_seen(dl), 1, "a dangling link is a name");
+    assert_eq(hapi_name_gone(dl), 0, "that is not gone");
+    var under = _fsl_path_join(b, "x");
+    assert(hapi_name_seen(under) == 0 && hapi_name_gone(under) == 0,
+      "a path through a regular file is neither seen nor gone for certain");
+    return 0;
+}
+
+# F-118 in the verbs. Every rename, unlink and rmdir below works, and
+# answers a failure.
+fn test_lost_answers_in_the_verbs() {
+    test_group("adopt, rollback, fmt, link --force and unlink, with every answer lost (F-118)");
+
+    var d = _test_scratch_dir();
+    var pkg = _fsl_path_join(d, "pkg");
+    hapi_mkdir(pkg, 0x1C0);
+    _test_manifest_at(pkg, _test_hdr("agnos-la"));
+    var m = _fsl_path_join(pkg, "hapi.cyml");
+    var tgt = _fsl_path_join(d, ".rc");
+    var src = _fsl_path_join(pkg, "rc");
+    _test_write_file(tgt, "the user's rc");
+    var trail = _fsl_path_join(d, "audit.jsonl");
+    link_set_scope_root("/");
+    audit_set_trail_path(trail);
+    hapi_set_backup_dir(_fsl_path_join(d, "snap"));
+
+    hapi_test_lose_answers(1000);
+    assert_eq(cmd_adopt(tgt, pkg), 0, "adopt succeeds");
+    assert_eq(_ta_holds(src, "the user's rc"), 1, "the file is in the package");
+    assert_eq(_ta_holds(tgt, "the user's rc"), 1, "and the link resolves to it");
+    assert_eq(_test_links(m), 1, "the manifest has its row");
+    var entries = audit_read(trail);
+    assert(vec_len(entries) == 1 && _ta_holds(hae_backup_path(vec_get(entries, 0)), "the user's rc") == 1,
+      "the entry names the snapshot, which is kept");
+
+    assert_eq(cmd_rollback(), 0, "rollback succeeds");
+    assert_eq(link_probe_kind(link_probe(tgt)), HAPI_LP_FILE, "the file is back");
+    assert_eq(_ta_holds(tgt, "the user's rc"), 1, "as it was");
+    assert_eq(hapi_name_gone(src), 1, "the package no longer holds it");
+    assert_eq(_test_links(m), 0, "and the row is gone");
+
+    _test_write_file(m, "[package]\nversion = \"1\"\nname = \"agnos-la\"\n");
+    assert_eq(cmd_fmt(pkg), 0, "fmt succeeds");
+    assert_eq(_ta_holds(m, "[package]\nname = \"agnos-la\"\nversion = \"1\"\n"), 1, "and has formatted");
+
+    var pf = _fsl_path_join(d, "pf");
+    hapi_mkdir(pf, 0x1C0);
+    _ta_sync_manifest(pf, "agnos-lf", d, "a");
+    var at = _fsl_path_join(d, "a");
+    _test_write_file(at, "the user's a");
+    assert_eq(cmd_link(pf, 1), 0, "link --force succeeds");
+    assert_eq(_ta_holds(at, "a"), 1, "the link resolves to the source");
+    entries = audit_read(trail);
+    assert(_ta_holds(hae_backup_path(vec_get(entries, vec_len(entries) - 1)), "the user's a") == 1,
+      "and the replaced file's snapshot is kept");
+    assert_eq(cmd_unlink("agnos-lf"), 0, "unlink succeeds");
+    assert_eq(hapi_name_gone(at), 1, "and the link is gone");
+    hapi_test_lose_answers(0);
+
+    var names = vec_new();
+    assert(dir_list_checked(str_from(pkg), names) == 0 && vec_len(names) == 1,
+      "no staging file is left beside the manifest");
+    hapi_set_backup_dir(0);
+    link_set_scope_root(0);
+    audit_set_trail_path(0);
+    return 0;
+}
+
+# F-118: a snapshot goes only while the file it copies is seen in place.
+fn test_backup_drop() {
+    test_group("backup: a snapshot is dropped only beside its original (F-118)");
+
+    var d = _test_scratch_dir();
+    var orig = _fsl_path_join(d, "orig");
+    var snap = _fsl_path_join(d, "snap");
+    _test_write_file(orig, "bytes");
+    assert_eq(hapi_backup_copy(orig, snap), 0, "a snapshot is taken");
+    assert_eq(hapi_backup_drop(0, orig), 0, "no snapshot is nothing to drop");
+    assert_eq(hapi_backup_drop(snap, orig), 0, "with the original in place it is dropped");
+    assert_eq(hapi_name_gone(snap), 1, "and gone");
+
+    assert_eq(hapi_backup_copy(orig, snap), 0, "a second snapshot");
+    hapi_unlink(orig);
+    assert_eq(hapi_backup_drop(snap, orig), 1, "with the original gone it is kept");
+    assert_eq(_ta_holds(snap, "bytes"), 1, "whole");
     return 0;
 }
 
@@ -514,6 +836,8 @@ fn main(): i64 {
     test_absent_trail_is_empty();
     test_trail_roundtrip();
     test_manifest_roundtrip();
+    test_manifest_rewrite_keeps_mode_and_links();
+    test_open_dir();
     test_backup_copy();
     test_fs_shims();
     test_verbs_with_root_scope();
@@ -521,9 +845,15 @@ fn main(): i64 {
     test_made_dirs_round_trip();
     test_rollback_steps_and_to();
     test_absolute_round_trip();
+    test_force_replaces_in_one_step();
+    test_adopt_round_trip();
+    test_relative_package_argument();
     test_fmt_round_trip();
     test_rename_noreplace();
     test_trail_under_a_file_is_an_error();
+    test_lost_answers_in_the_shims();
+    test_lost_answers_in_the_verbs();
+    test_backup_drop();
     test_scratch_cleanup();         # last: it removes every scratch directory
     return assert_summary();
 }

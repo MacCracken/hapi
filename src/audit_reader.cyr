@@ -378,10 +378,9 @@ fn audit_read_r(path): Result {
 
     # A shared lock, so a read during another hapi's append sees whole
     # lines (F-102): through 1.7.0 none was taken, and a trail that grew
-    # mid-read was refused as unreadable. agnos's flock is exclusive-only.
-    #ifndef CYRIUS_TARGET_AGNOS
+    # mid-read was refused as unreadable. The agnos arm took none through
+    # 1.7.1, in the belief that its flock#59 has no shared mode; it has.
     xflock(fd, LOCK_SH);
-    #endif
     var size = xlseek(fd, 0, 2);                  # SEEK_END
     if (size < 0) { file_close(fd); return Err(HapiArReadFailed); }
     if (xlseek(fd, 0, 0) < 0) { file_close(fd); return Err(HapiArReadFailed); }
@@ -474,9 +473,7 @@ fn audit_read_from_r(path, from, lineno0): Result {
         }
         return Err(HapiArOpenFailed);
     }
-    #ifndef CYRIUS_TARGET_AGNOS
     xflock(fd, LOCK_SH);                          # F-102
-    #endif
     var size = xlseek(fd, 0, 2);
     if (size < 0) { file_close(fd); return Err(HapiArReadFailed); }
     if (size < from) { file_close(fd); return Err(HapiArShrunk); }

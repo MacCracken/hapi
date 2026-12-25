@@ -103,7 +103,7 @@ fn hapi_mfw_err_msg(code): i64 {
 # should wait its turn, not fail. Returns the held fd, or -1.
 fn _hmw_lock(manifest_path): i64 {
     var dir = _fsl_path_dirname(manifest_path);
-    var fd = file_open(dir, O_RDONLY, 0);
+    var fd = hapi_open_dir(dir);
     if (fd < 0) { return 0 - 1; }
     if (xflock(fd, LOCK_EX) < 0) { file_close(fd); return 0 - 1; }
     return fd;
@@ -198,18 +198,14 @@ fn _hmw_write_atomic(path, buf, n): i64 {
     # with other hard links (F-105): through 1.7.0 every rewrite (adopt,
     # rollback of an adopt, fmt) reset it to 0644 & ~umask, and the rename
     # left its other names holding the old text.
+    # On agnos too since 1.7.2: a rewrite could not commit there before
+    # (F-059), and a create's mode is honoured from kernel 1.57.18.
     var mode = 0x1A4;
-    #ifndef CYRIUS_TARGET_AGNOS
     var ost = alloc(STAT_BUFSZ);
-    if (sys_stat(path, ost) >= 0) {
+    if (hapi_stat(path, ost) >= 0) {
         mode = load64(ost + STAT_MODE) & 0x1FF;
-        var nlink = load64(ost + STAT_NLINK);
-        #ifdef CYRIUS_ARCH_AARCH64
-        nlink = nlink & 0xFFFFFFFF;
-        #endif
-        if (nlink > 1) { return 0 - HapiMfwHardLinked; }
+        if (hapi_links(path) > 1) { return 0 - HapiMfwHardLinked; }
     }
-    #endif
     var fd = file_open(tmp, O_WRONLY | O_CREAT | O_EXCL, mode);
     if (fd < 0) {
         # Say so when it is a leftover in the way (F-038): the pid in the
@@ -228,8 +224,23 @@ fn _hmw_write_atomic(path, buf, n): i64 {
     if (crc < 0) { hapi_unlink(tmp); return 0 - HapiMfwWriteFailed; }
 
     var rrc = hapi_rename(tmp, path);
-    if (rrc < 0) { hapi_unlink(tmp); return 0 - HapiMfwRenameFailed; }
+    if (rrc < 0) {
+        # What the manifest holds decides, not the answer: a rename can
+        # replace the manifest and still answer a failure (F-118). Read as a
+        # refusal, adopt moved the file back and left its row behind.
+        var held = _hmw_holds(path, buf, n);
+        hapi_unlink(tmp);
+        if (held == 0) { return 0 - HapiMfwRenameFailed; }
+    }
     return 0;
+}
+
+# 1 when the file at `path` holds exactly buf[0..n].
+fn _hmw_holds(path, buf, n): i64 {
+    var len = 0;
+    var now = _hmw_slurp(path, &len);
+    if (now == 0 || len != n) { return 0; }
+    return memeq(now, buf, n);
 }
 
 # 1 when a `---` that ENDS ITS LINE sits at `at`: a `\n`, CR LF, a lone

@@ -9,15 +9,18 @@
 
 ## Status
 
-- **Shipped: 1.7.1** — the P(-1) sweep after 1.7.0
-  ([2026-10-29 audit](../audit/2026-10-29-audit.md)). The resolver had
-  dropped the first byte of every relative symlink text since 1.1.1
-  (F-065), which left the capability boundary open for relative links.
-  1.7.1 repairs every tier the audit found, F-064 – F-116, and closes F-006
-  (`link` records links the trail lost). Before it, 1.7.0 added
-  `hapi fmt`, 1.6.0 `--absolute`, 1.5.0 the script-facing flags, 1.4.0
-  `created_dir`, 1.3.0 no-package `sync` and `--prune`, and 1.2.x moved
-  argument parsing to cmdit.
+- **Shipped: 1.7.2** — the agnos arms, repaired against the kernel that
+  followed 1.7.1. `adopt` and `fmt` work there from agnos 1.57.17 (F-059),
+  and `link --force`, the no-replace move, manifest modes, snapshots and
+  relative paths now behave as they do on Linux. A change that was made but
+  reported as failed is no longer undone, on any target (F-118)
+  ([1.7.2 addendum](../audit/2026-10-29-audit.md#172-addendum--2026-12-24)).
+  The toolchain moved to cyrius 6.7.24 and cmdit to 1.5.3. Before it,
+  1.7.1 was the P(-1) sweep after 1.7.0, F-064 – F-116
+  ([2026-10-29 audit](../audit/2026-10-29-audit.md)), and closed F-006.
+  1.7.0 added `hapi fmt`, 1.6.0 `--absolute`, 1.5.0 the script-facing
+  flags, 1.4.0 `created_dir`, 1.3.0 no-package `sync` and `--prune`, and
+  1.2.x moved argument parsing to cmdit.
 - **Next: nothing scheduled.** What remains before v2.0 is the **gated**
   work, and the few things 1.7.1 **accepted** rather than fixed. Both are
   below. A 1.x minor is cut when a gate opens or dogfood pressure arrives.
@@ -59,8 +62,6 @@ surface, rather than a fix. They are recorded in the audit file's
 - **A trail path that is not valid UTF-8** (84). It is written as raw
   bytes, which a strict JSON reader rejects. Escaping it changes how hapi
   reads it back.
-- **agnos: `fsync` is a global `sync`** (122). Its −1 reports a failure
-  that may not concern the trail, and agnos needs a per-file fsync.
 - **`$HOME` reached through a symlink** (20). Link texts climb out of
   `$HOME` and back in by the symlink's name. That is ADR 0003's
   physical-parent rule, working as designed.
@@ -78,27 +79,18 @@ surface, rather than a fix. They are recorded in the audit file's
 
 Each lands in whichever 1.x minor is next when its gate opens.
 
-- **`hapi adopt` and `hapi fmt` on agnos** — *gate: agnos ext2 rename-over* (F-059, accepted —
-  [`issues/2026-10-28-adopt-on-agnos-kernel.md`](issues/2026-10-28-adopt-on-agnos-kernel.md);
-  filed 2026-10-28 in agnos as
-  `docs/development/issues/2026-10-28-ext2-rename-cannot-replace-an-existing-file.md`). hapi's half:
-  open the lock with `O_DIRECTORY`, and lock somewhere agnos flock#59 accepts. That is a directory
-  if the kernel adds it, otherwise a regular lock file — which means deciding how `check` treats
-  that file. `fmt` (1.7.0) rewrites through the same lock and rename, so it fails safe there
-  the same way and opens with the same fix. Confirm on a QEMU-booted kernel; mirshi cannot see
-  this class.
-- **mirshi kernel fidelity** — *gate: mirshi matching agnos on four calls* (filed 2026-10-28 in
-  mirshi's `docs/development/roadmap.md`, § *Open defects — kernel fidelity*, items 1–4). hapi's
-  half: move `MIRSHI_REF` in `scripts/build-mirshi.sh`, then check that `tests/agnos.tcyr` still
-  passes under the stricter mirshi. Its long-symlink case and the manifest round trip become
-  meaningful there.
-- **mirshi envp** — *gate: mirshi staging the kernel's `HOME=/ PWD=/`* (same section, item 5).
-  hapi's half: widen `scripts/agnos-smoke.sh` check 2 from "the env gap is diagnosed" to running
-  the shipped binary's verbs.
+- **mirshi kernel fidelity** — *gate: mirshi's 1.14.x, and `symlink#63` under its `--root`* (both
+  in mirshi's `docs/development/roadmap.md`). Three of the four calls that differed are settled:
+  the kernel moved to what mirshi did. One is left, `open#7` of a directory without
+  `AO_DIRECTORY`, which mirshi still allows. hapi's half: move `MIRSHI_REF` in
+  `scripts/build-mirshi.sh`, check that `tests/agnos.tcyr` still passes under the stricter mirshi,
+  and add `link` and `unlink` to the verbs `scripts/agnos-smoke.sh` runs. The suite's
+  working-directory group is skipped there until mirshi answers `power_source#114`, which cyrius's
+  stdlib asks before it trusts `getcwd#113`.
 - **NFS homes** — *gate: someone running hapi on one.* Unconfirmed: flock on NFS is emulated with
   fcntl locks, an exclusive lock needs a writable fd, and the manifest lock is a directory fd. So
   `adopt` likely fails closed there (2026-10-28 audit, *Accepted boundaries*). If it does, the lock
-  file from the agnos item above covers it too.
+  has to be a regular file there, which means deciding how `check` treats that file.
 - **`hapi merge <pkg>`** — *gate: a stock-template-version data model.* A speculative 3-way merge
   driver for drifting-upstream templates (hyprland-class); Tier-3 in
   [`issues/archived/2026-05-20-upstream-stock-template-drift-pattern.md`](issues/archived/2026-05-20-upstream-stock-template-drift-pattern.md).

@@ -57,6 +57,25 @@ fn _hfm_print_drops(drops, to_err, tail): i64 {
     return 0;
 }
 
+# Report a HapiMfWriteError for the manifest at `path`. Returns 1.
+fn _hfm_fail(code, path): i64 {
+    hapi_eputs("hapi: ");
+    hapi_eputs(hapi_mfw_err_msg(code));
+    hapi_eputs(" (");
+    hapi_eputs(path);
+    hapi_eputs(")\n");
+    return 1;
+}
+
+# 1 when what should be the directory of the manifest at `path` is there
+# and is something else.
+fn _hfm_not_in_a_dir(path): i64 {
+    var st = alloc(STAT_BUFSZ);
+    if (hapi_stat(_fsl_path_dirname(path), st) < 0) { return 0; }
+    if ((load64(st + STAT_MODE) & 0xF000) == 0x4000) { return 0; }
+    return 1;
+}
+
 fn cmd_fmt(pkg_arg): i64 { return cmd_fmt_run(pkg_arg, 0, 0); }
 
 fn cmd_fmt_run(pkg_arg, check, force): i64 {
@@ -74,12 +93,7 @@ fn cmd_fmt_run(pkg_arg, check, force): i64 {
     # manifest with a private copy (F-058). --dry-run answers as the real
     # run would; --check only reads, so it may look through the link.
     if (check == 0 && hapi_mfw_manifest_is_symlink(path) == 1) {
-        hapi_eputs("hapi: ");
-        hapi_eputs(hapi_mfw_err_msg(HapiMfwManifestIsSymlink));
-        hapi_eputs(" (");
-        hapi_eputs(path);
-        hapi_eputs(")\n");
-        return 1;
+        return _hfm_fail(HapiMfwManifestIsSymlink, path);
     }
 
     var writing = 0;
@@ -88,6 +102,9 @@ fn cmd_fmt_run(pkg_arg, check, force): i64 {
     if (writing == 1) {
         lk = manifest_lock(path);
         if (lk < 0) {
+            # The lock opens a directory. `hapi fmt ~/notes`, a file, has no
+            # manifest to read, and that is what is wrong with it.
+            if (_hfm_not_in_a_dir(path) == 1) { return _hfm_fail(HapiMfwReadFailed, path); }
             hapi_eputs("hapi: could not lock the package directory of ");
             hapi_eputs(path);
             hapi_eputs("\n");
@@ -103,14 +120,7 @@ fn cmd_fmt_run(pkg_arg, check, force): i64 {
 fn _hfm_locked(path, check, force, writing): i64 {
     var len = 0;
     var buf = manifest_read(path, &len);
-    if (buf == 0) {
-        hapi_eputs("hapi: ");
-        hapi_eputs(hapi_mfw_err_msg(HapiMfwReadFailed));
-        hapi_eputs(" (");
-        hapi_eputs(path);
-        hapi_eputs(")\n");
-        return 1;
-    }
+    if (buf == 0) { return _hfm_fail(HapiMfwReadFailed, path); }
     var sep = manifest_body_start(buf, len);
     var hlen = len;
     if (sep >= 0) { hlen = sep; }
@@ -188,14 +198,7 @@ fn _hfm_locked(path, check, force, writing): i64 {
     }
 
     var wrc = manifest_commit(path, next, pos);
-    if (wrc < 0) {
-        hapi_eputs("hapi: ");
-        hapi_eputs(hapi_mfw_err_msg(0 - wrc));
-        hapi_eputs(" (");
-        hapi_eputs(path);
-        hapi_eputs(")\n");
-        return 1;
-    }
+    if (wrc < 0) { return _hfm_fail(0 - wrc, path); }
     if (vec_len(drops) > 0) { _hfm_print_drops(drops, 0, "  (dropped)\n"); }
     hapi_puts("formatted ");
     hapi_puts(path);

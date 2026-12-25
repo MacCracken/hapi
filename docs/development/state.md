@@ -5,31 +5,39 @@
 
 ## Version
 
-**1.7.1** (2026-10-29) — the P(-1) sweep after 1.7.0, on the cyrius 6.7
-line (pin `6.7.18`). A 14-unit audit with paired verifiers
-([2026-10-29 audit](../audit/2026-10-29-audit.md)) found the resolver
-dropping the first byte of every relative symlink text (F-065), which had
-left the capability boundary open for relative links since 1.1.1. 1.7.1
-repairs all three of the audit's tiers, F-064 – F-116, and adds no verb
-or flag. Tier 1 is containment and data loss:
+**1.7.2** (2026-12-24) — the agnos arms, on cyrius `6.7.24` and cmdit
+1.5.3. No verb or flag is added. On every target, a change the system
+made but reported as failed is not undone (F-118), and `hapi fmt` on a
+package path that is not a directory says it could not read the manifest,
+a FIFO and an unreadable file included. On Linux nothing else changes but
+speed and size. On agnos:
 
-- an unprobeable component ends the walk (F-066);
-- rows are compared at their physical places (F-067);
-- `--force` replaces in one rename (F-068);
-- a source leading back to its target is refused (F-069), and so is
-  another package's file (F-070);
-- adopt is locked end to end and never replaces a name (F-071);
-- the trail lives only under an absolute base (F-072);
-- manifest reads are whole or refused (F-073), and an open value is an
-  error (F-074);
-- `link` hashes what it parsed (F-075);
-- the suites clean up after themselves (F-064).
+- `adopt`, `fmt` and an adopt's rollback work from kernel 1.57.17 on
+  (F-059): the manifest lock opens its directory with `O_DIRECTORY`;
+- adopt's move refuses an existing package-side name in the kernel
+  (F-117), where 1.7.1 checked and then renamed;
+- `link --force` replaces the file in one rename (F-068), and leaves it
+  alone when the link cannot be made;
+- a rewritten manifest keeps its mode and a hard-linked one is refused
+  (F-105), a snapshot keeps its source's mode (F-084), and the trail's
+  readers take its lock shared (F-102);
+- a relative path resolves from the kernel's working directory (F-027),
+  with `$PWD` for kernels before 1.57.18;
+- an fsync covers the one file, from kernel 1.57.18 (item 122), and a new
+  trail's directory is synced too (F-103).
 
-Tier 2 (F-076 – F-090) is correctness and error handling. A probe that
-fails is never read as absent, a short trail write is taken back, a
-closed output pipe no longer kills hapi, `rollback --to` honours only a
-label's newest checkpoint, and an adopt's reversal finds its manifest.
-Two behaviours changed by the maintainer's choice:
+The [1.7.2 addendum](../audit/2026-10-29-audit.md#172-addendum--2026-12-24)
+has the measurements. Both suites pass on x86_64 and on aarch64 under
+qemu. `tests/agnos.tcyr` passes under mirshi, and 184 of 184 on an agnos
+1.58.2 kernel booted in QEMU.
+
+Before it, 1.7.1 (2026-10-29) was the P(-1) sweep after 1.7.0
+([2026-10-29 audit](../audit/2026-10-29-audit.md)), F-064 – F-116: the
+resolver had dropped the first byte of every relative symlink text since
+1.1.1 (F-065), which left the capability boundary open for relative
+links. Removal still accepts the text 1.1.1–1.7.0 wrote under a relative
+symlinked parent. Two behaviours changed with it, by the maintainer's
+choice:
 
 - `unlink` retires a link it finds already gone with an `op:unlink`
   carrying `"absent":"1"`, which rollback never re-creates (F-078);
@@ -37,17 +45,7 @@ Two behaviours changed by the maintainer's choice:
   the package (F-079). A lost trail (F-006), a renamed package or a
   moved `$HOME` heals on the next `sync`.
 
-Tier 3 (F-091 – F-116) covers robustness, messages, refactors, test gaps
-and CI. It refuses FIFOs instead of waiting on them and rejects control
-bytes in manifest values. A `--dry-run` fails where the real run's trail
-write would. The trail's `\u` escapes are decoded, and a rewritten
-manifest keeps its mode and refuses a hard link.
-
-Removal still accepts the text 1.1.1–1.7.0 wrote under a relative
-symlinked parent. Seven items are accepted, and the roadmap tracks them.
-Both suites pass on x86_64 and on aarch64 under qemu, and
-`tests/agnos.tcyr` also passes on agnos under mirshi. CI and release run
-on `ubuntu-26.04`.
+Six of its items stay accepted, and the roadmap tracks them.
 
 Before it, 1.7.0 added `hapi fmt` ([ADR 0008](../adr/0008-hapi-fmt.md)). Before it, 1.6.0 added `--absolute` (a link of either shape is hapi's; the
 trail records `"shape":"absolute"`). 1.5.0 added `status --quiet`, `checkpoint --label` and
@@ -63,8 +61,8 @@ removal whose trail entry failed after the pre-flight is now taken back).
 (`[deps.cmdit]`), keeping every 1.1.1 message (checked against an
 819-line golden). They added the forms getopt brings (`<verb> --help` /
 `--version`, `--root=PATH` / `--backup-to=DIR`, `--`, a lone `-`) and
-fixed F-060. 1.1.1 repaired F-035 – F-059; F-059 (`adopt` on a real
-agnos kernel) stays accepted.
+fixed F-060. 1.1.1 repaired F-035 – F-058; F-059 (`adopt` on a real
+agnos kernel) waited for the kernel and closed in 1.7.2.
 
 Release-by-release detail lives in
 [`../../CHANGELOG.md`](../../CHANGELOG.md), and the findings with their
@@ -82,22 +80,20 @@ v0.2.0 = M1, M0 scaffold 2026-05-19.
 
 ## Toolchain
 
-- **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
-- **Vendored `lib/`**: 114 files. 113 are the 6.7.18 full stdlib
-  snapshot (106 top-level + 7 in `unicode/`, `cyrius lib sync --full`),
+- **Cyrius pin**: `6.7.24` (in `cyrius.cyml [package].cyrius`)
+- **Vendored `lib/`**: 125 files. 124 are the 6.7.24 full stdlib
+  snapshot (113 top-level + 11 in `unicode/`, `cyrius lib sync --full`),
   mirroring the pin exactly — nothing hand-edited, nothing left over
-  from an earlier snapshot. The 114th is `lib/cmdit.cyr`, cmdit 1.5.0's
+  from an earlier snapshot. The 125th is `lib/cmdit.cyr`, cmdit 1.5.3's
   `dist/cmdit.cyr`, which `cyrius deps` writes from `[deps.cmdit]` and
-  `cyrius.lock` pins to its commit (`7671a28`). Verify with
-  `diff -rq lib ~/.cyrius/versions/6.7.18/lib` (the one difference is
+  `cyrius.lock` pins to its commit (`dd4e1a9`). Verify with
+  `diff -rq lib ~/.cyrius/versions/6.7.24/lib` (the one difference is
   `Only in lib: cmdit.cyr`) and `cyrius deps --verify`.
-- **Binary size**: the `CYRIUS_DCE=1` release binary is ~581 KB at
-  1.2.0 (552 KB at 1.1.1; 543 KB at 1.1.0; 195 KB at 6.6.20). 1.2.0's
-  +28 KB is code, cmdit's. The 6.7 line's earlier growth is
-  **data**. 6.7.18's `bayan` unconditionally includes the Unicode
-  casefold / category / normalization tables, and DCE drops dead code
-  but not data. hapi reaches none of it, and `sync` timing is
-  unchanged. Upstream's to fix — `lib/` is not edited here.
+- **Binary size**: the `CYRIUS_DCE=1` release binary is 216,992 bytes at
+  1.7.2, from 656,312 at 1.7.1 on cyrius 6.7.18. The plain build went from
+  1,385,400 to 724,824. Most of it is data, 397,912 bytes down to 19,960:
+  the Unicode tables 6.7.18's `bayan` brought, which hapi never reads, are
+  no longer in the binary.
 - **Refresh `lib/` with `cyrius lib sync --full`.** Through 6.7.11,
   `cyrius update` ignored the manifest pin and re-vendored from
   whatever `~/.cyrius/current` pointed at (it did exactly that during
@@ -184,13 +180,16 @@ verb (**reserved until v2.0** — F-025, ADR 0001).
   `hapi_cli_main()`.
 - `src/agnos_compat.cyr` — target-portability shims for the agnos
   userland (`hapi_unlink` / `hapi_rename` / `hapi_fsync` /
-  `hapi_symlink` / `hapi_readlink` / `hapi_mkdir`, and since 1.4.0
+  `hapi_symlink` / `hapi_readlink` / `hapi_mkdir`, since 1.7.2
+  `hapi_stat` / `hapi_link` / `hapi_open_dir`, and since 1.4.0
   `hapi_mkdir_made` — which says whether it made the directory, asking
   `stat` first on agnos, whose `mkdir` is idempotent — and `hapi_rmdir`).
-  Each forwards
-  verbatim on Linux/macOS; the agnos branch absorbs the
-  syscall-ABI divergence (explicit path lengths, `sync` for
-  `fsync`, `mkdir`'s length-not-mode second argument). Every
+  Each forwards on Linux/macOS, and since 1.7.2 `hapi_unlink` and
+  `hapi_rmdir` answer 0 after a failure that removed the name all the
+  same (F-118; `hapi_name_seen` / `hapi_name_gone` ask). The agnos branch
+  absorbs the syscall-ABI divergence (explicit path lengths, a global
+  sync for `fsync` on a kernel before 1.57.18, `mkdir`'s length-not-mode
+  second argument). Every
   wrapper now rides a native cyrius peer — the last locally
   declared syscall number, `AGNOS_SYS_READLINK`#70, went away in
   1.0.4 when the 6.5.35 snapshot shipped `sys_readlink`. Also
@@ -366,7 +365,7 @@ verb (**reserved until v2.0** — F-025, ADR 0001).
 
 ## Tests
 
-- `tests/hapi.tcyr` — primary suite. **2,052 assertions across 207 test
+- `tests/hapi.tcyr` — primary suite. **2,065 assertions across 208 test
   groups.** Re-derive rather than recount by hand — these figures have
   rotted twice, and the per-tier breakdown below drifted 16 groups
   short before the 2026-08-26 sweep:
@@ -389,7 +388,7 @@ verb (**reserved until v2.0** — F-025, ADR 0001).
   that nothing of it is left (F-064, `tests/scratch.cyr`). The `cli` tier (1.2.0) runs `hapi_cli_run` with a
   synthetic argv and its stdout / stderr captured through `dup2`, so the
   v1.0 messages are asserted byte for byte.
-- `tests/agnos.tcyr` — **100 assertions across 16 groups**, all
+- `tests/agnos.tcyr` — **184 assertions across 24 groups**, all
   target-neutral: the agnos-conditional paths (no-follow open,
   exclusive create, absent trail, trail and manifest round trips,
   backup copy, the fs shims, `link` / `status` / `unlink` with the
@@ -397,9 +396,15 @@ verb (**reserved until v2.0** — F-025, ADR 0001).
   1.4.0 a made-directory round trip, since 1.5.0 `rollback --to` and
   `--steps`, since 1.6.0 an absolute link's round trip, since 1.7.0 an
   `fmt` round trip, since 1.7.1 the no-replace move and a cleanup of every
-  scratch directory). `cyrius test` runs it on x86_64 and aarch64; the agnos
-  smoke builds it with `--agnos` and runs it under mirshi. Absolute
-  paths only, no chmod, no environment — what an agnos run allows.
+  scratch directory, and since 1.7.2 an adopt and its rollback, `link
+  --force`, a rewrite's mode and hard-link refusal, a directory's open, a
+  relative package argument, and the verbs with every unlink, rmdir and
+  rename answering a failure). That last hook, `hapi_test_lose_answers`,
+  is 0 in the binary: no test can damage the disk it runs on. `cyrius test` runs it on x86_64 and
+  aarch64; the agnos smoke builds it with `--agnos` and runs it under
+  mirshi, where the relative-path group (6 assertions) is reported as not
+  run. No chmod, no environment, and absolute paths outside that one
+  group — what an agnos run allows.
   Both suites take their shared helpers from `tests/helpers.cyr` (1.7.1).
 - `src/test.cyr` — `cyrius test` runs it first (`[build] test`): the
   binary's module set, and each example manifest parsed, hashed and
@@ -410,8 +415,8 @@ verb (**reserved until v2.0** — F-025, ADR 0001).
   pass changes nothing, and the hash stays. A canonicalizer that writes
   one stray byte fails it.
 - `tests/hapi.bcyr` — `cyrius bench`: a 100-row parse (~280 µs), its
-  hash (~275 µs), a lexical normalize (~0.6 µs), and the warm run's
-  trail search over 150 KB (~75 µs). Through 1.7.0 the fuzz and bench
+  hash (~305 µs), a lexical normalize (~1 µs), and the warm run's
+  trail search over 150 KB (~60 µs), measured on a busy machine at 1.7.2. Through 1.7.0 the fuzz and bench
   tiers and `src/test.cyr` ran nothing of hapi's.
 
 ### Harnesses
@@ -420,7 +425,7 @@ verb (**reserved until v2.0** — F-025, ADR 0001).
 beside it as shell harnesses. **CI runs both.**
 
 The suite itself also runs on aarch64 — `cyrius test --aarch64` under
-`qemu-aarch64` (2,052 / 2,052 and 100 / 100 at 1.7.1). **CI runs it** as of 1.0.12
+`qemu-aarch64` (2,065 / 2,065 and 184 / 184 at 1.7.2). **CI runs it** as of 1.0.12
 (`Test (aarch64, under qemu)`, after installing `qemu-user`; a missing
 qemu fails the step, it never skips). Before that the aarch64 step was
 compile-only, which is how the `O_NOFOLLOW` literal went unseen from
@@ -438,20 +443,26 @@ too.
   derive one package-side name (F-071), `list` against appends (F-102),
   and a closed output pipe (F-085); each section fails on 1.7.0.
 - `scripts/agnos-smoke.sh` — runs the `--agnos` build under mirshi.
-  Five checks: the binary loads and the agnos arg reader delivers argv,
-  the envp gap is asserted rather than assumed, a relative package
-  argument is refused rather than silently mis-resolved (F-027), the
-  exit-code contract holds, and `tests/agnos.tcyr`'s agnos build passes
+  Seven checks: the binary loads and the agnos arg reader delivers argv;
+  `$HOME` arrives and `list` scopes to it; a relative package argument
+  resolves from a working directory that is not `/` (F-027); `fmt`
+  rewrites a manifest and then finds it canonical; `status` reads a link;
+  the exit-code contract holds; and `tests/agnos.tcyr`'s agnos build passes
   with zero failures. A missing prerequisite exits **2 = SKIP**, for dev
   boxes; **CI fails on it** (F-043 — through 1.1.0 the runner had no
   mirshi, so every run skipped).
 - `scripts/build-mirshi.sh` — how CI gets a mirshi: clones the pinned
-  tag (1.11.3) and builds it with hapi's own cyrius pin. ⚠ mirshi
-  differs from the real agnos kernel on four calls (readlink of an
-  over-long body, a directory open without `AO_DIRECTORY`, flock on a
-  directory fd, rename onto an existing file — the 2026-10-28 audit's
-  *Harness gap*), so a pass that touches the agnos arm should also run
-  on a QEMU-booted kernel.
+  tag (1.13.1) and builds it with hapi's own cyrius pin. ⚠ mirshi is not
+  the kernel. It opens a directory without `AO_DIRECTORY`, which the
+  kernel refuses, and it does not answer `power_source#114`, so the stdlib
+  takes it for a kernel before 1.57.18: `getcwd` and `chdir` decline, and
+  an fsync is the global sync. A pass that touches an agnos arm also runs
+  `tests/agnos.tcyr` on a kernel booted in QEMU, seeded as `/bin/agnsh`;
+  of the twelve repairs 1.7.2 reverted there, the suite misses one, the
+  no-replace move, which needs a second process, and under mirshi it also
+  misses the working directory. What a damaged filesystem does (F-118) is
+  staged from outside: boot, stop, mark a file's block free in the image
+  with `debugfs`'s `freeb`, and boot again.
 
 ## Dependencies
 
@@ -461,7 +472,7 @@ Direct (declared in `cyrius.cyml`):
   assert, bench, args, fs, result, bayan, sha1, chrono
   (`bayan` supplies `cyml`; the standalone `toml` / `cyml`
   modules were folded into it in the v6.1.25 stdlib carve)
-- **cmdit 1.5.0** (`[deps.cmdit]`, `modules = ["dist/cmdit.cyr"]`) —
+- **cmdit 1.5.3** (`[deps.cmdit]`, `modules = ["dist/cmdit.cyr"]`) —
   argument parsing, since 1.2.0. On the same cyrius pin as hapi.
   `args` and `io` above are what it needs.
 
@@ -470,24 +481,18 @@ Previously-pending stdlib syscall wrappers **landed in cyrius
 (proposal `2026-05-17-syscalls-at-family-stdlib.md`) and
 `sys_fsync` / `sys_fdatasync`
 (`2026-05-20-syscalls-fsync-stdlib.md`). The hand-rolled
-`HapiSysno` enum that stood in for them is retired — though one
-bare `syscall(SYS_OPEN, ...)` in `fs_link.cyr` survived that sweep
-and was only caught at 1.0.4, when it turned out to be the single
-constant the aarch64 table does not define. The remaining raw sites
-(`SYS_GETDENTS64`, `SYS_CLOSE`, `SYS_GETCWD`, all in `fs_link.cyr`)
-are defined on every target hapi builds for, so they compile;
-`cyrius lint` recommends `lib/io.cyr`'s `xgetdents` for the first as
-agnos-bound dir-code hygiene. Post-1.0.4 cleanup, tracked with the
-other post-upgrade items in the CHANGELOG's 1.0.4 section (`cyrius
-fmt --check`, the unused `fs` / `slice` deps, the `bayan` `cyml_*`
-deprecation shims).
+`HapiSysno` enum that stood in for them is retired. The one raw syscall
+left in `src/`, besides the entry points' `SYS_EXIT`, is
+`hapi_ignore_signal`'s `rt_sigaction`, whose number is chosen per
+architecture. The working directory comes from `sys_getcwd` since 1.7.2.
 
 The agnos syscall peers followed the same arc: `sys_symlink`#63
-landed in the 6.4.x stdlib (consumed at 1.0.3) and
-`sys_readlink`#70 in 6.5.x (consumed at 1.0.4). hapi declares no
-syscall numbers of its own on any target as of 1.0.4. Still
-absent on agnos and not needed: `lstat` (readlink no-follows the
-final component) and `getcwd` (`_fsl_getcwd` returns `"."`).
+landed in the 6.4.x stdlib (consumed at 1.0.3), `sys_readlink`#70 in
+6.5.x (consumed at 1.0.4), and `sys_getcwd`#113 and the per-file
+`sys_fsync`#115 in 6.7.22 (consumed at 1.7.2). hapi declares no agnos
+syscall number of its own. Still absent on agnos: `fstat`, `ftruncate` and
+`fchmod`, so a snapshot asks `stat` by path there, and a failed trail
+append cannot be taken back.
 
 `HAPI_ALLOWED_ROOTS` is the grant for non-`$HOME` roots. It was to be
 replaced by "the kavach capability service"; the 2026-08-25 audit
@@ -515,19 +520,15 @@ addendum (`created_dir`) with F-062 caught before release, its 1.5.0
 addendum (the script-facing flags) with no defect and F-063 accepted, and
 its 1.6.0 addendum (`--absolute`) and 1.7.0 addendum (`hapi fmt`), each
 with no defect.
-Every finding is fixed except two that are accepted: F-059, an agnos
-kernel gap
-([`issues/2026-10-28-adopt-on-agnos-kernel.md`](issues/2026-10-28-adopt-on-agnos-kernel.md)),
-and F-063, a boundary of concurrent use.
-Two upstream follow-ups came out of it, both filed upstream on
-2026-10-28: mirshi's divergences from the kernel (its roadmap, § *Open
-defects — kernel fidelity*) and agnos ext2's missing
-rename-over-existing (an agnos issue file). [`roadmap.md`](roadmap.md)
-§ *Upstream pendings* has the paths.
+Every finding is fixed except F-063, a boundary of concurrent use, which
+is accepted. F-059, the agnos kernel gap, closed in 1.7.2. Of the two
+upstream follow-ups, agnos ext2's rename-over landed in agnos 1.57.17, and
+mirshi's divergences from the kernel are down to one call
+([`roadmap.md`](roadmap.md) § *Gated*).
 
 Forward-looking work is **not** listed here — it lives in
 [`roadmap.md`](roadmap.md), which carries only work that has not
 shipped. **Every planned 1.x minor has shipped**; what remains is
 upstream-gated work, which lands in the next minor when its gate opens,
-and the v2.0 bucket. Open dogfood papercuts are in [`issues/`](issues/) (2
-open, 9 archived).
+and the v2.0 bucket. Open dogfood papercuts are in [`issues/`](issues/) (none
+open, 13 archived).

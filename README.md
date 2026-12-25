@@ -47,7 +47,7 @@ Third leg of the terminal-aesthetics set:
 
 ## Status
 
-**v1.7.1** — the v1.0 contract, frozen 2026-05-23, still holds:
+**v1.7.2** — the v1.0 contract, frozen 2026-05-23, still holds:
 command surface (ten verbs plus five global flags), `hapi.cyml`
 manifest schema (ADR 0001), and audit-trail format (ADR 0002) are all
 contractual. 1.2.0 is the first release to add surface, all of it
@@ -61,7 +61,10 @@ script-facing flags: `status --quiet`, `checkpoint --label`, and
 `rollback --to <label>` / `--steps N`, a multi-level undo. 1.6.0 adds
 `--absolute`, for links that should name their source by its full path;
 either shape counts as hapi's link. 1.7.0 adds `hapi fmt`, which rewrites a
-manifest's header in canonical form without changing its hash, and 1.7.1
+manifest's header in canonical form without changing its hash. 1.7.2 makes
+`adopt` and `fmt` work on a real agnos kernel, from agnos 1.57.17 on, and
+brings the rest of the agnos build level with Linux. It also stops undoing
+a move or a rewrite that was made but reported as failed. 1.7.1
 repairs the [2026-10-29 P(-1) pass](docs/audit/2026-10-29-audit.md): a
 relative symlink's text had lost its first byte in the resolver since
 1.1.1, which left the capability boundary open for relative links. It
@@ -84,7 +87,7 @@ for the v1.0 surface.
 cyrius deps                            # resolve stdlib + sibling deps
 cyrius build src/main.cyr build/hapi   # compile
 ./build/hapi --help                    # see the verb set
-cyrius test                            # 2052 + 100 assertions, two suites
+cyrius test                            # 2065 + 184 assertions, two suites
 ```
 
 A worked example lives at
@@ -103,7 +106,8 @@ file with `hapi adopt ~/.somerc somepackage`.
 - [`docs/audit/`](docs/audit/) — the P(-1) security audit passes
   (index + five dated passes). The
   [2026-10-29 pass](docs/audit/2026-10-29-audit.md) is the current one:
-  F-064 – F-116, all three tiers repaired in 1.7.1. Before
+  F-064 – F-116, all three tiers repaired in 1.7.1, and a 1.7.2
+  addendum on the agnos arms (F-059 closed, F-117, F-118). Before
   it, the [2026-10-28 pass](docs/audit/2026-10-28-audit.md)'s findings
   F-035 – F-059 were repaired in 1.1.1, its 1.2.0
   addendum re-walks the argument surface under cmdit (F-060), and its

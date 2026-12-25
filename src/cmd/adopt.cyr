@@ -448,12 +448,11 @@ fn _hap_locked(manifest_path, pkg_dir_abs, abs_target, scope_root_abs): i64 {
         hapi_eputs("hapi: target changed before it could be moved: ");
         hapi_eputs(abs_target);
         hapi_eputs("\n  (nothing was moved)\n");
-        if (backup_path != 0) { hapi_unlink(backup_path); }
+        hapi_backup_drop(backup_path, abs_target);
         return 1;
     }
     var rrc = hapi_rename_noreplace(abs_target, abs_source);
     if (rrc < 0) {
-        if (backup_path != 0) { hapi_unlink(backup_path); }
         hapi_eputs("hapi: rename failed (");
         hapi_eputs(abs_target);
         hapi_eputs(" -> ");
@@ -465,7 +464,15 @@ fn _hap_locked(manifest_path, pkg_dir_abs, abs_target, scope_root_abs): i64 {
             hapi_eputs(" and a move cannot cross them; move the file to the package's");
             hapi_eputs(" filesystem first");
         }
-        hapi_eputs(")\n  (nothing was moved)\n");
+        hapi_eputs(")\n");
+        if (link_probe_kind(link_probe(abs_target)) == HAPI_LP_FILE) {
+            hapi_eputs("  (nothing was moved)\n");
+        } else {
+            hapi_eputs("  the file is no longer seen where it was; if hapi moved it, it is at\n  ");
+            hapi_eputs(abs_source);
+            hapi_eputs("\n");
+        }
+        hapi_backup_drop(backup_path, abs_target);
         return 1;
     }
 
